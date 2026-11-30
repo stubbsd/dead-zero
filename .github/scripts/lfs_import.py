@@ -5,11 +5,11 @@ import sys
 from pathlib import Path
 
 EXPECTED = {
-    Path("assets/blood.png"): 601590,
-    Path("assets/brute.png"): 904293,
-    Path("assets/runner.png"): 1507003,
-    Path("assets/shambler.png"): 909990,
-    Path("assets/street.jpg"): 584560,
+    Path("assets/blood.png"): 383801,
+    Path("assets/brute.png"): 348332,
+    Path("assets/runner.png"): 543847,
+    Path("assets/shambler.png"): 349439,
+    Path("assets/street.jpg"): 191007,
 }
 
 ATTRS = (
@@ -22,11 +22,14 @@ def main() -> None:
     Path(".gitattributes").write_text(ATTRS)
     root = Path("import")
     if not root.exists():
-        print("no import directory; art should already be in Git LFS")
+        missing = [str(path) for path in EXPECTED if not path.exists() or path.stat().st_size != EXPECTED[path]]
+        if missing:
+            sys.exit("no import directory and art is missing: " + ", ".join(missing))
+        print("art already present")
         return
 
     groups: dict[Path, list[tuple[int, Path]]] = {}
-    for path in root.rglob("*"):
+    for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
         name = path.name
@@ -41,9 +44,6 @@ def main() -> None:
         else:
             sys.exit(f"unexpected import file: {path}")
 
-    if not groups:
-        sys.exit("import directory is empty")
-
     for key, parts in sorted(groups.items(), key=lambda item: str(item[0])):
         parts.sort()
         blob = b"".join(base64.b64decode(part.read_text().strip()) for _, part in parts)
@@ -51,16 +51,22 @@ def main() -> None:
         key.write_bytes(blob)
         print(f"wrote {key} {len(blob)}")
 
-    missing = [str(path) for path in EXPECTED if not path.exists()]
-    if missing:
-        sys.exit("missing art: " + ", ".join(missing))
-    bad = [
-        f"{path} is {path.stat().st_size}, expected {size}"
-        for path, size in EXPECTED.items()
-        if path.stat().st_size != size
-    ]
+    bad = []
+    for path, size in EXPECTED.items():
+        if not path.exists():
+            bad.append(f"missing {path}")
+            continue
+        actual = path.stat().st_size
+        if actual != size:
+            bad.append(f"{path} is {actual}, expected {size}")
+            continue
+        head = path.read_bytes()[:8]
+        if path.suffix == ".png" and not head.startswith(b"\x89PNG"):
+            bad.append(f"{path} is not a png")
+        if path.suffix == ".jpg" and not head.startswith(b"\xff\xd8"):
+            bad.append(f"{path} is not a jpeg")
     if bad:
-        sys.exit("size mismatch: " + "; ".join(bad))
+        sys.exit("art check failed: " + "; ".join(bad))
 
 
 if __name__ == "__main__":
