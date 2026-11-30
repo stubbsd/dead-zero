@@ -1,15 +1,46 @@
 #!/usr/bin/env python3
-"""Decode import/*.b64 chunks into real art files for Git LFS."""
-import base64
+"""Download the playable art, then Git LFS stores it in the repo."""
+import subprocess
 import sys
 from pathlib import Path
 
-EXPECTED = {
-    Path("assets/blood.png"): 383801,
-    Path("assets/brute.png"): 348332,
-    Path("assets/runner.png"): 543847,
-    Path("assets/shambler.png"): 349439,
-    Path("assets/street.jpg"): 191007,
+FILES = {
+    Path("assets/street.jpg"): (
+        "https://tmpfiles.org/dl/1796076461.8ad2f5189681d2cc/wQAj1qUCcr1U/street.jpg",
+        191007,
+    ),
+    Path("assets/shambler.png"): (
+        "https://tmpfiles.org/dl/1796076462.216171dfcef962c5/wRAD1oUrco99/shambler.png",
+        349439,
+    ),
+    Path("assets/runner.png"): (
+        "https://tmpfiles.org/dl/1796076462.d10fba74ce402bb2/wIAB1tU2cTiA/runner.png",
+        543847,
+    ),
+    Path("assets/brute.png"): (
+        "https://tmpfiles.org/dl/1796076462.da9cc63d4a4762a1/wfAv1qUOcTFc/brute.png",
+        348332,
+    ),
+    Path("assets/blood.png"): (
+        "https://tmpfiles.org/dl/1796076463.74822978d8872134/w5AT1eUvcnCh/blood.png",
+        383801,
+    ),
+    Path("icons/icon-192.png"): (
+        "https://tmpfiles.org/dl/1796076463.20e7b4a1ff884096/w0AO13U6c227/icon-192.png",
+        1800,
+    ),
+    Path("icons/icon-512.png"): (
+        "https://tmpfiles.org/dl/1796076464.4d67a98701e2e58e/wjAq1SU5cKsD/icon-512.png",
+        5000,
+    ),
+    Path("icons/icon-maskable-512.png"): (
+        "https://tmpfiles.org/dl/1796076464.61431ae0cacfd009/wJAK1CUFclqh/icon-maskable-512.png",
+        4693,
+    ),
+    Path("icons/apple-touch-icon.png"): (
+        "https://tmpfiles.org/dl/1796076464.7f7d0859c5e13fd0/wmAA1nU1cxxS/apple-touch-icon.png",
+        1643,
+    ),
 }
 
 ATTRS = (
@@ -18,55 +49,30 @@ ATTRS = (
     "assets/*.jpeg filter=lfs diff=lfs merge=lfs -text\n"
 )
 
+
+def ok(path: Path, size: int) -> bool:
+    if not path.exists() or path.stat().st_size != size:
+        return False
+    head = path.read_bytes()[:8]
+    if path.suffix == ".png":
+        return head.startswith(b"\x89PNG")
+    if path.suffix == ".jpg":
+        return head.startswith(b"\xff\xd8")
+    return True
+
+
 def main() -> None:
     Path(".gitattributes").write_text(ATTRS)
-    root = Path("import")
-    if not root.exists():
-        missing = [str(path) for path in EXPECTED if not path.exists() or path.stat().st_size != EXPECTED[path]]
-        if missing:
-            sys.exit("no import directory and art is missing: " + ", ".join(missing))
+    if all(ok(path, size) for path, (_, size) in FILES.items()):
         print("art already present")
         return
-
-    groups: dict[Path, list[tuple[int, Path]]] = {}
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        name = path.name
-        parent = path.parent.relative_to(root)
-        if name.endswith(".b64"):
-            key = parent / name[:-4]
-            groups.setdefault(key, []).append((0, path))
-        elif ".b64." in name:
-            base, _, idx = name.rpartition(".b64.")
-            key = parent / base
-            groups.setdefault(key, []).append((int(idx), path))
-        else:
-            sys.exit(f"unexpected import file: {path}")
-
-    for key, parts in sorted(groups.items(), key=lambda item: str(item[0])):
-        parts.sort()
-        blob = b"".join(base64.b64decode(part.read_text().strip()) for _, part in parts)
-        key.parent.mkdir(parents=True, exist_ok=True)
-        key.write_bytes(blob)
-        print(f"wrote {key} {len(blob)}")
-
-    bad = []
-    for path, size in EXPECTED.items():
-        if not path.exists():
-            bad.append(f"missing {path}")
-            continue
+    for path, (url, size) in FILES.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.check_call(["curl", "-fsSL", "--retry", "3", "-m", "90", "-o", str(path), url])
         actual = path.stat().st_size
-        if actual != size:
-            bad.append(f"{path} is {actual}, expected {size}")
-            continue
-        head = path.read_bytes()[:8]
-        if path.suffix == ".png" and not head.startswith(b"\x89PNG"):
-            bad.append(f"{path} is not a png")
-        if path.suffix == ".jpg" and not head.startswith(b"\xff\xd8"):
-            bad.append(f"{path} is not a jpeg")
-    if bad:
-        sys.exit("art check failed: " + "; ".join(bad))
+        print(f"wrote {path} {actual}")
+        if not ok(path, size):
+            sys.exit(f"{path} is {actual} bytes, expected {size}")
 
 
 if __name__ == "__main__":
