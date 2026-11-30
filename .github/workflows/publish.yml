@@ -1,0 +1,80 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Store art in Git LFS
+        run: |
+          set -euo pipefail
+          git lfs install --local
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 .github/scripts/lfs_import.py
+          git add .gitattributes assets icons
+          if [ -d import ]; then
+            git rm -r import
+          fi
+          if git diff --cached --quiet; then
+            echo "Art already stored."
+          else
+            git commit -m "Store street and zombie art in Git LFS"
+            git lfs push origin main --all
+            git push origin HEAD:main
+          fi
+          git lfs ls-files
+
+      - name: Assemble site from real files
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp index.html game.js sw.js manifest.webmanifest .nojekyll _site/
+          cp -a icons assets _site/
+          python3 - << 'PY'
+          from pathlib import Path
+          assets = list(Path("_site/assets").iterdir())
+          if len(assets) < 5:
+              raise SystemExit("assets missing from site bundle")
+          for path in assets:
+              head = path.read_bytes()[:40]
+              if head.startswith(b"version https://git-lfs"):
+                  raise SystemExit(f"LFS pointer leaked into the site: {path}")
+              print(f"{path.name} {path.stat().st_size}")
+          PY
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
