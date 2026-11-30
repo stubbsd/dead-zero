@@ -1,0 +1,1004 @@
+"use strict";
+(() => {
+  // src/game/deadZero.ts
+  var SAVE_KEY = "dead-zero-record";
+  var MAG = 5;
+  var WORLD_FALLBACK_W = 1792;
+  var WORLD_FALLBACK_H = 1008;
+  var KIND = {
+    shambler: { hp: 100, speed: 0.052, cell: 470, weave: 0.025, dmg: 8, label: "shambler" },
+    runner: { hp: 80, speed: 0.098, cell: 450, weave: 0.09, dmg: 14, label: "runner" },
+    brute: { hp: 200, speed: 0.036, cell: 540, weave: 0.012, dmg: 22, label: "brute" }
+  };
+  function clamp(v, a, b) {
+    return Math.max(a, Math.min(b, v));
+  }
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+  function metersOf(depth) {
+    return 36 + 444 * (1 - clamp(depth, 0, 1));
+  }
+  function dropWorld(meters) {
+    const rel = (meters / 100) ** 2 - 1;
+    return rel * 6;
+  }
+  function windWorld(meters, windMs) {
+    return windMs * (meters / 100) * 2.35;
+  }
+  function loadImage(src) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  }
+  function readRecord() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return { bestScore: 0, bestWave: 0 };
+      const parsed = JSON.parse(raw);
+      return {
+        bestScore: parsed.bestScore ?? 0,
+        bestWave: parsed.bestWave ?? 0
+      };
+    } catch {
+      return { bestScore: 0, bestWave: 0 };
+    }
+  }
+  function mount(root2, options = {}) {
+    const assetBase = options.assetBase ?? "./";
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    root2.innerHTML = "";
+    const style = document.createElement("style");
+    style.textContent = CSS;
+    const wrap = document.createElement("div");
+    wrap.className = "dz";
+    wrap.innerHTML = `
+    <canvas class="dz-canvas" aria-label="Dead Zero sniper scope"></canvas>
+    <div class="dz-top">
+      <div class="dz-readout" id="dz-hp"></div>
+      <div class="dz-readout dz-readout-mid" id="dz-range"></div>
+      <div class="dz-readout" id="dz-wind"></div>
+    </div>
+    <div class="dz-banner" id="dz-banner"></div>
+    <div class="dz-bottom">
+      <div class="dz-ammo" id="dz-ammo"></div>
+      <div class="dz-actions">
+        <button type="button" id="dz-breath">Breath</button>
+        <button type="button" id="dz-reload">Reload</button>
+        <button type="button" id="dz-glass">Glass</button>
+        <button type="button" class="dz-fire" id="dz-fire">Fire</button>
+      </div>
+    </div>
+    <section class="dz-card" id="dz-card">
+      <p class="dz-kicker">Nest Four \xB7 Quarantine</p>
+      <h1>Dead Zero</h1>
+      <p class="dz-lead">The street is already gone. You have a bolt gun, five in the magazine, and whatever is left in the cans.</p>
+      <ul>
+        <li>The centre chevron is zeroed at 100 metres. The marks under it are 200, 300 and 400.</li>
+        <li>Put the mark on the head, not the crosshair. Wind slides the marks. Lead anything that runs.</li>
+        <li>Shift steadies the glass. It does not last. R reloads. V changes the glass.</li>
+      </ul>
+      <button type="button" id="dz-start">Take the glass</button>
+      <p class="dz-note">Grown-up. Drag the glass to look. Click or Fire to shoot. A and D look left and right.</p>
+    </section>
+  `;
+    root2.append(style, wrap);
+    const canvas = wrap.querySelector("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return { unmount() {
+      } };
+    }
+    const hpEl = wrap.querySelector("#dz-hp");
+    const rangeEl = wrap.querySelector("#dz-range");
+    const windEl = wrap.querySelector("#dz-wind");
+    const ammoEl = wrap.querySelector("#dz-ammo");
+    const bannerEl = wrap.querySelector("#dz-banner");
+    const card = wrap.querySelector("#dz-card");
+    const startBtn = wrap.querySelector("#dz-start");
+    const breathBtn = wrap.querySelector("#dz-breath");
+    const reloadBtn = wrap.querySelector("#dz-reload");
+    const glassBtn = wrap.querySelector("#dz-glass");
+    const fireBtn = wrap.querySelector("#dz-fire");
+    const keys = /* @__PURE__ */ new Set();
+    let phase = "brief";
+    let lookX = WORLD_FALLBACK_W / 2;
+    let lookY = WORLD_FALLBACK_H * 0.62;
+    let zoom = 1.7;
+    let breath = 1;
+    let breathHeld = false;
+    let gasp = 0;
+    let swayT = 0;
+    let worldW = WORLD_FALLBACK_W;
+    let worldH = WORLD_FALLBACK_H;
+    let hp = 100;
+    let mag = MAG;
+    let reserve = 30;
+    let bolt = 0;
+    let reload = 0;
+    let score = 0;
+    let streak = 0;
+    let wave = 1;
+    let queue = [];
+    let spawnIn = 0;
+    let clearIn = 0;
+    let banner = "";
+    let bannerT = 0;
+    let shake = 0;
+    let hitstop = 0;
+    let hurt = 0;
+    let wind = 0;
+    let windTarget = 0;
+    let windIn = 2;
+    let nextId = 1;
+    let last = performance.now();
+    let raf = 0;
+    let alive = true;
+    let dragging = false;
+    let dragDist = 0;
+    let pointerId = null;
+    let cssW = 1;
+    let cssH = 1;
+    let reticleX = 0;
+    let reticleY = 0;
+    const zombies = [];
+    const shots = [];
+    const floaters = [];
+    const glass = [];
+    const puffs = [];
+    const record = readRecord();
+    const art = {
+      street: null,
+      shambler: null,
+      runner: null,
+      brute: null,
+      blood: null
+    };
+    void (async () => {
+      const [street, shambler, runner, brute, blood] = await Promise.all([
+        loadImage(`${assetBase}assets/street.jpg`),
+        loadImage(`${assetBase}assets/shambler.png`),
+        loadImage(`${assetBase}assets/runner.png`),
+        loadImage(`${assetBase}assets/brute.png`),
+        loadImage(`${assetBase}assets/blood.png`)
+      ]);
+      if (!alive) return;
+      art.street = street;
+      art.shambler = shambler;
+      art.runner = runner;
+      art.brute = brute;
+      art.blood = blood;
+      if (street) {
+        worldW = street.naturalWidth;
+        worldH = street.naturalHeight;
+        lookX = worldW / 2;
+        lookY = worldH * 0.62;
+      }
+    })();
+    const audio = makeAudio();
+    function horizonY() {
+      return worldH * 0.436;
+    }
+    function nearY() {
+      return worldH * 0.975;
+    }
+    function place(depth, lane) {
+      const d = clamp(depth, 0, 1);
+      const y = horizonY() + (nearY() - horizonY()) * Math.pow(d, 0.92);
+      const half = 20 + worldW * 0.34 * Math.pow(d, 1.12);
+      const x = worldW / 2 + lane * half;
+      const scale = 0.075 + 1.02 * Math.pow(d, 1.32);
+      return { x, y, scale };
+    }
+    function depthAtY(y) {
+      const span = nearY() - horizonY();
+      const t = clamp((y - horizonY()) / span, 8e-4, 1);
+      return clamp(Math.pow(t, 1 / 0.92), 0, 1);
+    }
+    function bodyOf(z) {
+      const bob = Math.sin(z.anim * 3.4) * z.weave;
+      const p = place(z.depth, z.lane + bob);
+      const cell = KIND[z.kind].cell * p.scale;
+      const foot = 0.9;
+      const top = 0.06;
+      const bodyH = cell * (foot - top);
+      const bodyW = cell * (z.kind === "runner" ? 0.5 : z.kind === "brute" ? 0.46 : 0.4);
+      return {
+        x: p.x - bodyW / 2,
+        y: p.y - bodyH,
+        w: bodyW,
+        h: bodyH,
+        feetX: p.x,
+        feetY: p.y,
+        cell
+      };
+    }
+    function setBanner(text, time = 1.6) {
+      banner = text;
+      bannerT = time;
+    }
+    function save() {
+      const bestScore = Math.max(record.bestScore, score);
+      const bestWave = Math.max(record.bestWave, wave);
+      record.bestScore = bestScore;
+      record.bestWave = bestWave;
+      try {
+        localStorage.setItem(SAVE_KEY, JSON.stringify({ bestScore, bestWave, version: 1 }));
+      } catch {
+      }
+    }
+    function queueFor(n) {
+      const list = [];
+      const shamblers = 4 + n;
+      const runners = n >= 2 ? 1 + Math.floor((n - 2) / 2) : 0;
+      const brutes = n >= 3 ? Math.floor(n / 3) : 0;
+      for (let i = 0; i < shamblers; i++) list.push("shambler");
+      for (let i = 0; i < runners; i++) list.push("runner");
+      for (let i = 0; i < brutes; i++) list.push("brute");
+      for (let i = list.length - 1; i > 1; i--) {
+        const j = 1 + Math.floor(Math.random() * i);
+        const tmp = list[i];
+        list[i] = list[j];
+        list[j] = tmp;
+      }
+      return list;
+    }
+    function beginWave(n, fresh = false) {
+      wave = n;
+      queue = queueFor(n);
+      spawnIn = fresh ? 0.4 : 1.15;
+      clearIn = 0;
+      setBanner(n === 1 ? "They are in the street." : `Wave ${n}`, 1.8);
+    }
+    function spawnOne() {
+      const kind = queue.shift();
+      if (!kind) return;
+      const spec = KIND[kind];
+      let lane = (Math.random() * 2 - 1) * 0.82;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const crowded = zombies.some(
+          (z) => z.state !== "dead" && Math.abs(z.lane - lane) < 0.18 && z.depth < 0.28
+        );
+        if (!crowded) break;
+        lane = (Math.random() * 2 - 1) * 0.82;
+      }
+      zombies.push({
+        id: nextId++,
+        kind,
+        depth: 0.035 + Math.random() * 0.02,
+        lane,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        speed: spec.speed + wave * (kind === "runner" ? 4e-3 : 25e-4),
+        leg: 1,
+        state: "walk",
+        anim: Math.random() * 4,
+        flash: 0,
+        deadT: 0,
+        attackCd: 0.4,
+        weave: spec.weave
+      });
+    }
+    function camera() {
+      const aspect = cssW / Math.max(1, cssH);
+      let viewH = worldH / zoom;
+      let viewW = viewH * aspect;
+      if (viewW > worldW) {
+        viewW = worldW;
+        viewH = viewW / aspect;
+      }
+      const amp = (breathHeld && breath > 0.02 ? 1.4 : 7 + (1 - breath) * 14 + (hurt > 0 ? 4 : 0)) * (reduceMotion ? 0.25 : 1) * (1 + gasp);
+      const swayX = Math.sin(swayT * 1.35) * amp + Math.sin(swayT * 0.47) * amp * 0.35;
+      const swayY = Math.cos(swayT * 1.05) * amp * 0.62;
+      const cx = clamp(lookX + swayX, viewW / 2, worldW - viewW / 2);
+      const cy = clamp(lookY + swayY, viewH / 2, worldH - viewH / 2);
+      return { cx, cy, viewW, viewH, swayX, swayY };
+    }
+    function screenScale(cam) {
+      return cssW / cam.viewW;
+    }
+    function worldFromReticle(cam) {
+      const scale = screenScale(cam);
+      return {
+        x: cam.cx + (reticleX - cssW / 2) / scale,
+        y: cam.cy + (reticleY - cssH / 2) / scale
+      };
+    }
+    function toast(x, y, text, tone) {
+      floaters.push({ x, y, text, life: 1.15, tone });
+    }
+    function splat(screenX, screenY) {
+      glass.push({
+        x: screenX / cssW,
+        y: screenY / cssH,
+        life: 7,
+        frame: Math.floor(Math.random() * 4),
+        rot: Math.random() * Math.PI,
+        scale: 0.45 + Math.random() * 0.7
+      });
+      if (glass.length > 7) glass.shift();
+    }
+    function resolveShot(shot) {
+      const cam = camera();
+      const ordered = zombies.filter((z) => z.state !== "dead").sort((a, b) => b.depth - a.depth);
+      for (const z of ordered) {
+        const m2 = metersOf(z.depth);
+        const poiX2 = shot.aimX + windWorld(m2, shot.wind);
+        const poiY2 = shot.aimY + dropWorld(m2);
+        const box = bodyOf(z);
+        if (poiX2 < box.x || poiX2 > box.x + box.w || poiY2 < box.y || poiY2 > box.y + box.h) continue;
+        const rel = (poiY2 - box.y) / box.h;
+        const zone = rel < 0.2 ? "head" : rel < 0.52 ? "chest" : "leg";
+        const spec = KIND[z.kind];
+        let gained = 0;
+        let label = "";
+        if (zone === "head") {
+          z.hp = 0;
+          gained = Math.round((160 + m2) * (1 + Math.min(streak, 8) * 0.12));
+          label = m2 >= 280 ? "LONG SHOT" : "CRANIAL";
+          streak += 1;
+          hitstop = reduceMotion ? 0 : 0.12;
+        } else if (zone === "chest") {
+          const dmg = z.kind === "brute" ? 100 : spec.hp;
+          z.hp -= dmg;
+          gained = Math.round((70 + m2 * 0.35) * (1 + Math.min(streak, 8) * 0.1));
+          label = z.hp <= 0 ? "CENTER" : "HIT";
+          streak += 1;
+        } else {
+          z.hp -= z.kind === "brute" ? 28 : 40;
+          z.leg = Math.min(z.leg, 0.52);
+          gained = 30;
+          label = "LEG";
+          streak += 1;
+        }
+        z.flash = 0.12;
+        score += gained;
+        toast(box.feetX, box.y, `${label}  ${gained}`, zone === "head" ? "brass" : "bone");
+        if (z.hp <= 0) {
+          z.state = "dead";
+          z.deadT = 0;
+          audio.hit(true);
+          if (!reduceMotion) shake = Math.max(shake, 5);
+        } else {
+          audio.hit(false);
+          z.depth = Math.max(0.04, z.depth - 0.012);
+        }
+        const scale = screenScale(cam);
+        const sx = reticleX + (poiX2 - cam.cx) * scale;
+        const sy = reticleY + (poiY2 - cam.cy) * scale;
+        splat(sx, sy);
+        puffs.push({ x: poiX2, y: poiY2, life: 0.28, frame: 2 });
+        save();
+        return;
+      }
+      streak = 0;
+      const depth = depthAtY(shot.aimY);
+      const m = metersOf(depth);
+      const poiX = shot.aimX + windWorld(m, shot.wind);
+      const poiY = shot.aimY + dropWorld(m);
+      puffs.push({ x: poiX, y: poiY, life: 0.22, frame: 0 });
+      audio.miss();
+    }
+    function fire() {
+      if (phase !== "play") return;
+      audio.unlock();
+      if (reload > 0 || bolt > 0) return;
+      if (mag <= 0) {
+        audio.empty();
+        setBanner(reserve > 0 ? "Empty. Reload." : "No rounds left.", 1.1);
+        return;
+      }
+      const cam = camera();
+      const aim = worldFromReticle(cam);
+      const depth = depthAtY(aim.y);
+      const flight = 0.09 + metersOf(depth) / 740;
+      mag -= 1;
+      bolt = 1.18;
+      shake = Math.max(shake, reduceMotion ? 0 : 7);
+      lookY = clamp(lookY - 10 / zoom, 0, worldH);
+      shots.push({ life: 0, flight, aimX: aim.x, aimY: aim.y, wind, resolved: false });
+      audio.shot();
+    }
+    function startReload() {
+      if (phase !== "play" || reload > 0 || bolt > 0.2) return;
+      if (mag >= MAG || reserve <= 0) return;
+      reload = 1.85;
+      audio.bolt();
+    }
+    function toggleZoom() {
+      zoom = zoom > 2 ? 1.55 : 2.65;
+      glassBtn.classList.toggle("is-on", zoom > 2);
+    }
+    function engage() {
+      audio.unlock();
+      phase = "play";
+      card.hidden = true;
+      hp = 100;
+      mag = MAG;
+      reserve = 30;
+      score = 0;
+      streak = 0;
+      bolt = 0;
+      reload = 0;
+      zombies.length = 0;
+      shots.length = 0;
+      breath = 1;
+      hurt = 0;
+      beginWave(1, true);
+    }
+    function die() {
+      phase = "dead";
+      save();
+      card.hidden = false;
+      card.querySelector(".dz-kicker").textContent = "The line broke";
+      card.querySelector("h1").textContent = "Nest lost";
+      card.querySelector(".dz-lead").textContent = `Wave ${wave}. Score ${score.toLocaleString("en-GB")}. Best ${record.bestScore.toLocaleString("en-GB")}, wave ${record.bestWave}.`;
+      const list = card.querySelector("ul");
+      if (list instanceof HTMLElement) list.hidden = true;
+      startBtn.textContent = "Take the glass again";
+      const note = card.querySelector(".dz-note");
+      if (note) note.textContent = "Same street. They do not get tired.";
+    }
+    function togglePause() {
+      if (phase === "play") {
+        phase = "pause";
+        setBanner("Holding.", 8);
+      } else if (phase === "pause") {
+        phase = "play";
+        bannerT = 0;
+      }
+    }
+    function step(dt) {
+      swayT += dt;
+      windIn -= dt;
+      if (windIn <= 0) {
+        windTarget = (Math.random() * 2 - 1) * (4.5 + Math.min(wave, 8) * 0.35);
+        windIn = 7 + Math.random() * 6;
+      }
+      wind = lerp(wind, windTarget, 1 - Math.exp(-dt * 0.55));
+      if (phase !== "play") return;
+      const sim = hitstop > 0 ? dt * 0.2 : dt;
+      hitstop = Math.max(0, hitstop - dt);
+      shake = Math.max(0, shake - dt * 18);
+      hurt = Math.max(0, hurt - dt);
+      gasp = Math.max(0, gasp - dt);
+      if (breathHeld && breath > 0) breath = Math.max(0, breath - dt * 0.28);
+      else breath = Math.min(1, breath + dt * 0.16);
+      if (breathHeld && breath <= 0) {
+        breathHeld = false;
+        gasp = 0.7;
+      }
+      let panX = 0;
+      let panY = 0;
+      if (keys.has("KeyA") || keys.has("ArrowLeft")) panX -= 1;
+      if (keys.has("KeyD") || keys.has("ArrowRight")) panX += 1;
+      if (keys.has("KeyW") || keys.has("ArrowUp")) panY -= 1;
+      if (keys.has("KeyS") || keys.has("ArrowDown")) panY += 1;
+      const camNow = camera();
+      const pan = camNow.viewW * 0.48 * dt;
+      lookX = clamp(lookX + panX * pan, 40, worldW - 40);
+      lookY = clamp(lookY + panY * pan * (cssH / cssW), 40, worldH - 40);
+      bolt = Math.max(0, bolt - sim);
+      if (reload > 0) {
+        reload -= sim;
+        if (reload <= 0) {
+          const need = MAG - mag;
+          const take = Math.min(need, reserve);
+          mag += take;
+          reserve -= take;
+          audio.bolt();
+        }
+      }
+      spawnIn -= sim;
+      const aliveCount = zombies.filter((z) => z.state !== "dead").length;
+      if (queue.length && spawnIn <= 0 && aliveCount < 9) {
+        spawnOne();
+        spawnIn = Math.max(0.48, 1.55 - wave * 0.08);
+      }
+      let threat = 0;
+      for (const z of zombies) {
+        z.anim += sim * (z.kind === "runner" ? 7 : 4.2) * z.leg;
+        z.flash = Math.max(0, z.flash - sim);
+        if (z.state === "dead") {
+          z.deadT += sim;
+          continue;
+        }
+        if (z.state === "attack" || z.depth >= 0.985) {
+          z.state = "attack";
+          z.depth = 0.99;
+          z.attackCd -= sim;
+          threat = 1;
+          if (z.attackCd <= 0) {
+            hp -= KIND[z.kind].dmg;
+            hurt = 0.35;
+            shake = Math.max(shake, 9);
+            audio.hurt();
+            z.attackCd = 0.85;
+            if (hp <= 0) {
+              hp = 0;
+              die();
+              return;
+            }
+          }
+          continue;
+        }
+        z.depth += z.speed * z.leg * sim * (1 + wave * 0.015);
+        if (z.depth > threat) threat = z.depth;
+      }
+      if (threat > 0.72 && Math.random() < dt * (threat > 0.9 ? 2.4 : 1.1)) audio.heart();
+      for (const shot of shots) {
+        if (shot.resolved) continue;
+        shot.life += sim;
+        if (shot.life >= shot.flight) {
+          shot.resolved = true;
+          resolveShot(shot);
+        }
+      }
+      for (let i = shots.length - 1; i >= 0; i--) if (shots[i].resolved && shots[i].life > shots[i].flight + 0.05) shots.splice(i, 1);
+      for (let i = zombies.length - 1; i >= 0; i--) if (zombies[i].state === "dead" && zombies[i].deadT > 1.05) zombies.splice(i, 1);
+      for (let i = puffs.length - 1; i >= 0; i--) {
+        puffs[i].life -= sim;
+        if (puffs[i].life <= 0) puffs.splice(i, 1);
+      }
+      for (let i = floaters.length - 1; i >= 0; i--) {
+        floaters[i].life -= dt;
+        floaters[i].y -= dt * 28;
+        if (floaters[i].life <= 0) floaters.splice(i, 1);
+      }
+      for (const g of glass) g.life -= dt * 0.35;
+      for (let i = glass.length - 1; i >= 0; i--) if (glass[i].life <= 0) glass.splice(i, 1);
+      const still = zombies.some((z) => z.state !== "dead");
+      if (!queue.length && !still && spawnIn <= 0) {
+        clearIn += sim;
+        if (clearIn > 1.4) {
+          reserve = Math.min(48, reserve + 4);
+          beginWave(wave + 1);
+          save();
+        }
+      } else clearIn = 0;
+      bannerT = Math.max(0, bannerT - dt);
+    }
+    function draw() {
+      if (!ctx) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const rect = canvas.getBoundingClientRect();
+      cssW = Math.max(1, rect.width);
+      cssH = Math.max(1, rect.height);
+      const pxW = Math.round(cssW * dpr);
+      const pxH = Math.round(cssH * dpr);
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW;
+        canvas.height = pxH;
+      }
+      reticleX = cssW / 2;
+      reticleY = cssH / 2 - Math.min(28, cssH * 0.03);
+      const radius = Math.min(cssW, cssH) * 0.44;
+      const cam = camera();
+      const scale = screenScale(cam);
+      const jx = (Math.random() - 0.5) * shake;
+      const jy = (Math.random() - 0.5) * shake;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+      ctx.fillStyle = "#070806";
+      ctx.fillRect(0, 0, cssW, cssH);
+      ctx.save();
+      ctx.translate(reticleX + jx, reticleY + jy);
+      ctx.scale(scale, scale);
+      ctx.translate(-cam.cx, -cam.cy);
+      if (art.street) ctx.drawImage(art.street, 0, 0, worldW, worldH);
+      else {
+        ctx.fillStyle = "#1a221c";
+        ctx.fillRect(0, 0, worldW, worldH);
+      }
+      ctx.fillStyle = "rgba(8,10,8,0.18)";
+      ctx.fillRect(0, horizonY(), worldW, worldH - horizonY());
+      const drawList = [...zombies].sort((a, b) => a.depth - b.depth);
+      for (const z of drawList) {
+        const box = bodyOf(z);
+        const img = art[z.kind];
+        const cell = box.cell;
+        const alpha = z.state === "dead" ? 1 - z.deadT : 0.55 + 0.45 * clamp(z.depth * 1.4, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.translate(box.feetX, box.feetY);
+        if (z.state === "dead") ctx.rotate(Math.min(1.1, z.deadT * 1.4) * (z.id % 2 ? 1 : -1));
+        if (img) {
+          const frame2 = z.state === "dead" ? 1 : Math.floor(z.anim) % 4;
+          const col = frame2 % 2;
+          const row = Math.floor(frame2 / 2);
+          const fw = img.width / 2;
+          const fh = img.height / 2;
+          ctx.drawImage(img, col * fw, row * fh, fw, fh, -cell / 2, -cell * 0.9, cell, cell);
+        } else {
+          ctx.fillStyle = z.kind === "brute" ? "#3e4a36" : z.kind === "runner" ? "#6d6458" : "#51483e";
+          ctx.fillRect(-box.w / 2, -box.h, box.w, box.h);
+        }
+        if (z.flash > 0) {
+          ctx.globalCompositeOperation = "lighter";
+          ctx.fillStyle = `rgba(255,240,220,${z.flash * 4})`;
+          ctx.fillRect(-cell / 2, -cell, cell, cell);
+        }
+        ctx.restore();
+      }
+      for (const puff of puffs) {
+        const img = art.blood;
+        if (!img) continue;
+        const frame2 = puff.frame % 4;
+        const fw = img.width / 2;
+        const fh = img.height / 2;
+        ctx.globalAlpha = clamp(puff.life * 3, 0, 1);
+        ctx.drawImage(
+          img,
+          frame2 % 2 * fw,
+          Math.floor(frame2 / 2) * fh,
+          fw,
+          fh,
+          puff.x - 36,
+          puff.y - 36,
+          72,
+          72
+        );
+        ctx.globalAlpha = 1;
+      }
+      for (const floater of floaters) {
+        ctx.save();
+        ctx.globalAlpha = clamp(floater.life, 0, 1);
+        ctx.fillStyle = floater.tone === "brass" ? "#e6d7a8" : "#f2efe6";
+        ctx.font = "600 22px 'Barlow Condensed', Impact, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(floater.text, floater.x, floater.y);
+        ctx.restore();
+      }
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cssW, cssH);
+      ctx.arc(reticleX, reticleY, radius, 0, Math.PI * 2, true);
+      ctx.fillStyle = "rgba(5,6,5,0.93)";
+      ctx.fill("evenodd");
+      ctx.beginPath();
+      ctx.arc(reticleX, reticleY, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(196,163,90,0.85)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(reticleX, reticleY, radius - 7, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(196,163,90,0.35)";
+      ctx.stroke();
+      const aim = worldFromReticle(cam);
+      const ranged = metersOf(depthAtY(aim.y));
+      ctx.translate(reticleX, reticleY);
+      ctx.strokeStyle = "rgba(214,206,186,0.92)";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(-18, 0);
+      ctx.lineTo(-6, 0);
+      ctx.moveTo(6, 0);
+      ctx.lineTo(18, 0);
+      ctx.moveTo(0, -18);
+      ctx.lineTo(0, -6);
+      ctx.stroke();
+      for (const mark of [200, 300, 400]) {
+        const ox = windWorld(mark, wind) * cssW / cam.viewW;
+        const oy = dropWorld(mark) * cssH / cam.viewH;
+        ctx.fillStyle = "rgba(214,206,186,0.9)";
+        ctx.fillRect(ox - 5, oy, 10, 1.4);
+        ctx.font = "600 11px 'Barlow Condensed', Impact, sans-serif";
+        ctx.fillText(String(mark / 100), ox + 8, oy + 3);
+      }
+      ctx.restore();
+      if (art.blood) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(reticleX, reticleY, radius - 2, 0, Math.PI * 2);
+        ctx.clip();
+        for (const g of glass) {
+          const frame2 = g.frame % 4;
+          const fw = art.blood.width / 2;
+          const fh = art.blood.height / 2;
+          const size = 90 * g.scale;
+          ctx.save();
+          ctx.globalAlpha = clamp(g.life / 3, 0, 0.85);
+          ctx.translate(g.x * cssW, g.y * cssH);
+          ctx.rotate(g.rot);
+          ctx.drawImage(
+            art.blood,
+            frame2 % 2 * fw,
+            Math.floor(frame2 / 2) * fh,
+            fw,
+            fh,
+            -size / 2,
+            -size / 2,
+            size,
+            size
+          );
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+      if (hurt > 0) {
+        ctx.fillStyle = `rgba(120,24,18,${hurt * 0.45})`;
+        ctx.fillRect(0, 0, cssW, cssH);
+      }
+      const hpRatio = clamp(hp / 100, 0, 1);
+      hpEl.innerHTML = `<span>HP</span><b style="--p:${hpRatio}">${Math.ceil(hp)}</b><small>W${wave}</small>`;
+      rangeEl.textContent = phase === "brief" ? "100 m zero" : `${Math.round(ranged)} m`;
+      const windAbs = Math.abs(wind);
+      windEl.textContent = windAbs < 0.35 ? "Wind calm" : `Wind ${wind < 0 ? "\u25C0" : "\u25B6"} ${windAbs.toFixed(1)}`;
+      const boltLabel = reload > 0 ? "RELOAD" : bolt > 0 ? "BOLT" : mag === 0 ? "EMPTY" : "READY";
+      ammoEl.innerHTML = `<span>${boltLabel}</span><b>${"\u25CF".repeat(mag)}${"\u25CB".repeat(MAG - mag)}</b><small>${reserve} rnd</small><em>${score.toLocaleString("en-GB")}</em>`;
+      bannerEl.textContent = phase === "pause" ? "Holding." : bannerT > 0 ? banner : "";
+      bannerEl.style.opacity = phase === "pause" || bannerT > 0 ? "1" : "0";
+      breathBtn.classList.toggle("is-on", breathHeld);
+      breathBtn.style.setProperty("--breath", String(breath));
+    }
+    function frame(now) {
+      if (!alive) return;
+      const rect = canvas.getBoundingClientRect();
+      cssW = Math.max(1, rect.width);
+      cssH = Math.max(1, rect.height);
+      const dt = Math.min(0.05, (now - last) / 1e3);
+      last = now;
+      step(dt);
+      draw();
+      raf = requestAnimationFrame(frame);
+    }
+    function onKeyDown(e) {
+      if (e.repeat) return;
+      keys.add(e.code);
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
+      if (e.code === "ShiftLeft" || e.code === "ShiftRight" || e.code === "Space") breathHeld = true;
+      if (phase === "brief" && (e.code === "Enter" || e.code === "Space")) {
+        engage();
+        return;
+      }
+      if (e.code === "Escape") togglePause();
+      if (e.code === "KeyR") startReload();
+      if (e.code === "KeyV") toggleZoom();
+      if (e.code === "KeyF" || e.code === "Enter") fire();
+    }
+    function onKeyUp(e) {
+      keys.delete(e.code);
+      if (!keys.has("ShiftLeft") && !keys.has("ShiftRight") && !keys.has("Space")) {
+        if (!breathBtn.matches(":active")) breathHeld = false;
+      }
+    }
+    function onBlur() {
+      keys.clear();
+      breathHeld = false;
+      dragging = false;
+    }
+    function onPointerDown(e) {
+      if (e.target.closest("button")) return;
+      audio.unlock();
+      if (phase === "brief") return;
+      if (e.button === 2) {
+        toggleZoom();
+        return;
+      }
+      if (e.button !== 0) return;
+      dragging = true;
+      dragDist = 0;
+      pointerId = e.pointerId;
+      canvas.setPointerCapture(e.pointerId);
+    }
+    function onPointerMove(e) {
+      if (!dragging || e.pointerId !== pointerId || phase === "brief") return;
+      const cam = camera();
+      const scale = cssW / cam.viewW;
+      lookX = clamp(lookX + e.movementX / scale, 40, worldW - 40);
+      lookY = clamp(lookY + e.movementY / scale, 40, worldH - 40);
+      dragDist += Math.abs(e.movementX) + Math.abs(e.movementY);
+    }
+    function onPointerUp(e) {
+      if (e.pointerId !== pointerId) return;
+      const tap = dragDist < 8 && e.pointerType !== "touch";
+      dragging = false;
+      pointerId = null;
+      if (tap) fire();
+    }
+    startBtn.addEventListener("click", () => {
+      audio.unlock();
+      engage();
+    });
+    breathBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      breathHeld = true;
+      audio.unlock();
+    });
+    const releaseBreath = () => {
+      if (!keys.has("ShiftLeft") && !keys.has("ShiftRight") && !keys.has("Space")) breathHeld = false;
+    };
+    breathBtn.addEventListener("pointerup", releaseBreath);
+    breathBtn.addEventListener("pointerleave", releaseBreath);
+    breathBtn.addEventListener("pointercancel", releaseBreath);
+    reloadBtn.addEventListener("click", () => {
+      audio.unlock();
+      startReload();
+    });
+    glassBtn.addEventListener("click", () => {
+      audio.unlock();
+      toggleZoom();
+    });
+    fireBtn.addEventListener("click", () => fire());
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.addEventListener("visibilitychange", onHide);
+    function onHide() {
+      if (document.hidden && phase === "play") togglePause();
+      last = performance.now();
+    }
+    window.__controlsTest = {
+      setKeys(codes) {
+        keys.clear();
+        for (const code of codes) keys.add(code);
+        breathHeld = codes.includes("ShiftLeft") || codes.includes("ShiftRight") || codes.includes("Space");
+      },
+      getLookX: () => lookX,
+      getYaw: () => 0,
+      getSpeed: () => phase === "play" ? 1 : 0
+    };
+    const cleanups = [];
+    function resizeObserve() {
+      const ro = new ResizeObserver(() => {
+        const rect = canvas.getBoundingClientRect();
+        cssW = Math.max(1, rect.width);
+        cssH = Math.max(1, rect.height);
+      });
+      ro.observe(canvas);
+      cleanups.push(() => ro.disconnect());
+    }
+    resizeObserve();
+    raf = requestAnimationFrame(frame);
+    return {
+      unmount() {
+        alive = false;
+        cancelAnimationFrame(raf);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+        document.removeEventListener("visibilitychange", onHide);
+        audio.close();
+        delete window.__controlsTest;
+        for (const fn of cleanups) fn();
+        root2.innerHTML = "";
+      }
+    };
+  }
+  function makeAudio() {
+    let ctx = null;
+    let lastHeart = 0;
+    function context() {
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        ctx = new AC();
+      }
+      return ctx;
+    }
+    function unlock() {
+      const c = context();
+      if (c.state === "suspended") void c.resume();
+    }
+    function noise(duration, freq, gain, type = "lowpass") {
+      const c = context();
+      const count = Math.floor(c.sampleRate * duration);
+      const buffer = c.createBuffer(1, count, c.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < count; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / count);
+      const src = c.createBufferSource();
+      src.buffer = buffer;
+      const filter = c.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = freq;
+      const g = c.createGain();
+      g.gain.value = gain;
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(c.destination);
+      src.start();
+    }
+    function tone(freq, duration, gain, wave = "sine") {
+      const c = context();
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      osc.type = wave;
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(gain, c.currentTime);
+      g.gain.exponentialRampToValueAtTime(1e-3, c.currentTime + duration);
+      osc.connect(g);
+      g.connect(c.destination);
+      osc.start();
+      osc.stop(c.currentTime + duration);
+    }
+    return {
+      unlock,
+      shot() {
+        unlock();
+        noise(0.16, 420, 0.45);
+        tone(92, 0.18, 0.2, "triangle");
+      },
+      bolt() {
+        unlock();
+        noise(0.04, 1800, 0.12, "highpass");
+        window.setTimeout(() => noise(0.05, 1400, 0.1, "highpass"), 140);
+      },
+      empty() {
+        unlock();
+        noise(0.03, 2200, 0.08, "highpass");
+      },
+      hit(head) {
+        unlock();
+        noise(0.08, head ? 900 : 500, head ? 0.22 : 0.16);
+        if (head) tone(640, 0.08, 0.05, "square");
+      },
+      miss() {
+        unlock();
+        noise(0.06, 240, 0.08);
+      },
+      hurt() {
+        unlock();
+        tone(70, 0.2, 0.18, "sawtooth");
+      },
+      heart() {
+        const now = performance.now();
+        if (now - lastHeart < 280) return;
+        lastHeart = now;
+        unlock();
+        tone(48, 0.09, 0.12, "sine");
+      },
+      close() {
+        if (ctx) void ctx.close();
+        ctx = null;
+      }
+    };
+  }
+  var CSS = `
+.dz { position: absolute; inset: 0; background: #0c0e0b; color: #d7d0c2; font-family: "Literata", Georgia, serif; overflow: hidden; user-select: none; -webkit-user-select: none; touch-action: none; }
+.dz-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.dz-top, .dz-bottom, .dz-banner, .dz-card { position: absolute; z-index: 2; }
+.dz-top { top: 0; left: 0; right: 0; display: flex; justify-content: space-between; gap: 8px; padding: calc(10px + env(safe-area-inset-top)) 12px 0; pointer-events: none; }
+.dz-readout { min-width: 72px; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; font-size: 15px; color: #d7d0c2; text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
+.dz-readout-mid { text-align: center; color: #c4a35a; font-size: 22px; letter-spacing: 0.14em; }
+.dz-readout b { display: inline-block; margin: 0 6px; font-weight: 600; }
+.dz-readout b::before { content: ""; display: inline-block; width: 42px; height: 4px; margin-right: 6px; vertical-align: middle; background: linear-gradient(90deg, #8f2d2a calc(var(--p, 1) * 100%), #2a2c26 calc(var(--p, 1) * 100%)); }
+.dz-readout small { color: #6e7568; margin-left: 4px; }
+.dz-banner { left: 0; right: 0; top: 18%; text-align: center; pointer-events: none; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; letter-spacing: 0.16em; text-transform: uppercase; font-size: clamp(22px, 4vw, 40px); color: #e6d7a8; text-shadow: 0 2px 10px rgba(0,0,0,0.7); transition: opacity 180ms linear; }
+.dz-bottom { left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 8px; padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); pointer-events: none; }
+.dz-ammo { pointer-events: none; display: flex; align-items: baseline; gap: 10px; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; letter-spacing: 0.12em; color: #d7d0c2; }
+.dz-ammo b { letter-spacing: 0.18em; color: #c4a35a; font-size: 18px; font-weight: 600; }
+.dz-ammo em { margin-left: auto; font-style: normal; color: #e6d7a8; letter-spacing: 0.08em; }
+.dz-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.dz-actions button { pointer-events: auto; min-height: 48px; min-width: 64px; padding: 0 14px; border: 1px solid #8a7340; background: rgba(12,14,11,0.82); color: #d7d0c2; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; font-size: 16px; letter-spacing: 0.12em; text-transform: uppercase; }
+.dz-actions button.is-on { border-color: #c4a35a; color: #e6d7a8; }
+#dz-breath { box-shadow: inset 0 calc((1 - var(--breath, 1)) * -48px) 0 rgba(143,45,42,0.55); }
+.dz-fire { min-width: 88px !important; background: #8f2d2a !important; color: #f3e6d8 !important; border-color: #c4a35a !important; }
+.dz-card { inset: 0; margin: auto; width: min(440px, calc(100% - 28px)); height: fit-content; max-height: calc(100% - 24px); overflow: auto; padding: 22px 22px 18px; background: rgba(12,14,11,0.92); border: 1px solid #3a3428; box-shadow: 0 18px 50px rgba(0,0,0,0.45); }
+.dz-card[hidden] { display: none; }
+.dz-kicker { margin: 0 0 6px; color: #c4a35a; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; letter-spacing: 0.18em; text-transform: uppercase; font-size: 14px; }
+.dz-card h1 { margin: 0 0 8px; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; font-weight: 600; font-size: 56px; line-height: 0.9; letter-spacing: 0.02em; }
+.dz-lead { margin: 0 0 12px; line-height: 1.45; font-size: 16px; }
+.dz-card ul { margin: 0 0 16px; padding-left: 18px; color: #c9c2b4; }
+.dz-card li { margin: 0 0 6px; line-height: 1.4; }
+.dz-card button { min-height: 48px; width: 100%; border: 0; background: #c4a35a; color: #1a140c; font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif; font-size: 20px; letter-spacing: 0.14em; text-transform: uppercase; }
+.dz-note { margin: 10px 0 0; color: #6e7568; font-size: 13px; line-height: 1.4; }
+@media (max-width: 720px) {
+  .dz-card h1 { font-size: 46px; }
+  .dz-actions { justify-content: space-between; }
+  .dz-actions button { flex: 1; padding: 0 8px; }
+}
+`;
+
+  // src/game/standalone.ts
+  var root = document.getElementById("app");
+  if (root) mount(root, { assetBase: "./" });
+})();
