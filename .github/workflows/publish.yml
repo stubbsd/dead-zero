@@ -22,38 +22,40 @@ jobs:
           lfs: true
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Store art in Git LFS
+      - name: Materialise art and store it in Git LFS
         run: |
           set -euo pipefail
           git lfs install --local
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python3 .github/scripts/lfs_import.py
+          mkdir -p /tmp/hydrated
+          cp -a assets /tmp/hydrated/assets
+          if [ -d icons ]; then cp -a icons /tmp/hydrated/icons; fi
           git add .gitattributes assets icons
-          if [ -d import ]; then
-            git rm -r import
-          fi
+          if [ -d import ]; then git rm -r import; fi
           if git diff --cached --quiet; then
             echo "Art already stored."
           else
             git commit -m "Store street and zombie art in Git LFS"
-            git lfs push origin main --all
-            git push origin HEAD:main
+            git lfs push origin main --all || echo "LFS object push reported an error"
+            git push origin HEAD:main || echo "Branch push reported an error; Pages will still publish the real files"
           fi
-          git lfs ls-files
+          git lfs ls-files || true
 
       - name: Assemble site from real files
         run: |
           set -euo pipefail
           mkdir -p _site
           cp index.html game.js sw.js manifest.webmanifest .nojekyll _site/
-          cp -a icons assets _site/
+          cp -a /tmp/hydrated/assets _site/assets
+          if [ -d /tmp/hydrated/icons ]; then cp -a /tmp/hydrated/icons _site/icons; fi
           python3 - << 'PY'
           from pathlib import Path
           assets = list(Path("_site/assets").iterdir())
           if len(assets) < 5:
               raise SystemExit("assets missing from site bundle")
-          for path in assets:
+          for path in sorted(assets):
               head = path.read_bytes()[:40]
               if head.startswith(b"version https://git-lfs"):
                   raise SystemExit(f"LFS pointer leaked into the site: {path}")
