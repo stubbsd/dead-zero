@@ -6,10 +6,13 @@
   var WORLD_FALLBACK_W = 1792;
   var WORLD_FALLBACK_H = 1008;
   var KIND = {
-    shambler: { hp: 100, speed: 0.034, cell: 470, weave: 0.025, dmg: 8, label: "shambler" },
-    runner: { hp: 80, speed: 0.063, cell: 450, weave: 0.055, dmg: 14, label: "runner" },
-    brute: { hp: 200, speed: 0.023, cell: 540, weave: 0.012, dmg: 22, label: "brute" }
+    shambler: { hp: 100, speed: 0.034, cell: 470, stride: 0.0425, dmg: 8, label: "shambler" },
+    runner: { hp: 80, speed: 0.063, cell: 450, stride: 0.039, dmg: 14, label: "runner" },
+    brute: { hp: 200, speed: 0.023, cell: 540, stride: 0.035, dmg: 22, label: "brute" }
   };
+  var WALK_FRAMES = 8;
+  var WALK_COLS = 4;
+  var ATTACK_CADENCE = 1.1;
   var SWAY_IDLE = 4;
   var SWAY_HELD = 1;
   var SWAY_EXHAUST = 8;
@@ -191,9 +194,9 @@
     void (async () => {
       const [street, shambler, runner, brute, blood] = await Promise.all([
         loadImage(`${assetBase}assets/street.jpg`),
-        loadImage(`${assetBase}assets/shambler.png`),
-        loadImage(`${assetBase}assets/runner.png`),
-        loadImage(`${assetBase}assets/brute.png`),
+        loadImage(`${assetBase}assets/shambler-walk.png`),
+        loadImage(`${assetBase}assets/runner-walk.png`),
+        loadImage(`${assetBase}assets/brute-walk.png`),
         loadImage(`${assetBase}assets/blood.png`)
       ]);
       if (!alive) return;
@@ -229,14 +232,16 @@
       const t = clamp((y - horizonY()) / span, 8e-4, 1);
       return clamp(Math.pow(t, 1 / 0.92), 0, 1);
     }
+    function walkFrame(z) {
+      return Math.floor(z.anim * WALK_FRAMES) % WALK_FRAMES;
+    }
     function bodyOf(z) {
-      const bob = Math.sin(z.anim * 3.4) * z.weave;
-      const p = place(z.depth, z.lane + bob);
+      const p = place(z.depth, z.lane);
       const cell = KIND[z.kind].cell * p.scale;
       const foot = 0.9;
       const top = 0.06;
       const bodyH = cell * (foot - top);
-      const bodyW = cell * (z.kind === "runner" ? 0.5 : z.kind === "brute" ? 0.46 : 0.4);
+      const bodyW = cell * (z.kind === "runner" ? 0.36 : z.kind === "brute" ? 0.5 : 0.4);
       return {
         x: p.x - bodyW / 2,
         y: p.y - bodyH,
@@ -306,11 +311,11 @@
         speed: spec.speed + wave * (kind === "runner" ? WAVE_SPEED_RUNNER : WAVE_SPEED_OTHER),
         leg: 1,
         state: "walk",
-        anim: Math.random() * 4,
+        anim: Math.random(),
         flash: 0,
         deadT: 0,
         attackCd: 0.4,
-        weave: spec.weave
+        groundSpeed: 0
       });
     }
     function camera() {
@@ -569,7 +574,8 @@
       }
       let threat = 0;
       for (const z of zombies) {
-        z.anim += sim * (z.kind === "runner" ? 7 : 4.2) * z.leg;
+        const cadence = z.state === "walk" ? z.groundSpeed / KIND[z.kind].stride : z.state === "attack" ? ATTACK_CADENCE : 0;
+        z.anim = (z.anim + sim * cadence) % 1;
         z.flash = Math.max(0, z.flash - sim);
         if (z.state === "dead") {
           z.deadT += sim;
@@ -594,7 +600,8 @@
           }
           continue;
         }
-        z.depth += z.speed * z.leg * sim * (1 + wave * WAVE_DEPTH_SCALE);
+        z.groundSpeed = z.speed * z.leg * (1 + wave * WAVE_DEPTH_SCALE);
+        z.depth += z.groundSpeed * sim;
         if (z.depth > threat) threat = z.depth;
       }
       if (threat > 0.72 && Math.random() < dt * (threat > 0.9 ? 2.4 : 1.1)) audio.heart();
@@ -675,11 +682,11 @@
         ctx.translate(box.feetX, box.feetY);
         if (z.state === "dead") ctx.rotate(Math.min(1.1, z.deadT * 1.4) * (z.id % 2 ? 1 : -1));
         if (img) {
-          const frame2 = z.state === "dead" ? 1 : Math.floor(z.anim) % 4;
-          const col = frame2 % 2;
-          const row = Math.floor(frame2 / 2);
-          const fw = img.width / 2;
-          const fh = img.height / 2;
+          const frame2 = z.state === "dead" ? 0 : walkFrame(z);
+          const col = frame2 % WALK_COLS;
+          const row = Math.floor(frame2 / WALK_COLS);
+          const fw = img.width / WALK_COLS;
+          const fh = img.height / (WALK_FRAMES / WALK_COLS);
           ctx.drawImage(img, col * fw, row * fh, fw, fh, -cell / 2, -cell * 0.9, cell, cell);
         } else {
           ctx.fillStyle = z.kind === "brute" ? "#3e4a36" : z.kind === "runner" ? "#6d6458" : "#51483e";
@@ -986,7 +993,21 @@
       toggleZoom,
       fire,
       getBolt: () => bolt,
-      getMuzzle: () => muzzle
+      getMuzzle: () => muzzle,
+      stage(list) {
+        queue = [];
+        spawnIn = 999;
+        zombies.length = 0;
+        for (const s of list) {
+          const spec = KIND[s.kind];
+          zombies.push({ id: nextId++, kind: s.kind, depth: s.depth, lane: s.lane, hp: spec.hp, maxHp: spec.hp, speed: s.speed ?? spec.speed, leg: 1, state: "walk", anim: s.anim ?? 0, flash: 0, deadT: 0, attackCd: 0.4, groundSpeed: 0 });
+        }
+      },
+      look(x, y) {
+        lookX = x;
+        lookY = y;
+      },
+      zombies: () => zombies.map((z) => ({ id: z.id, kind: z.kind, depth: z.depth, state: z.state, hp: z.hp, frame: walkFrame(z), body: bodyOf(z) }))
     };
     const cleanups = [];
     function resizeObserve() {

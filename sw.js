@@ -1,13 +1,13 @@
-const CACHE = "dead-zero-v2";
+const CACHE = "dead-zero-v3";
 const ASSETS = [
   "./",
   "./index.html",
   "./game.js",
   "./manifest.webmanifest",
   "./assets/street.jpg",
-  "./assets/shambler.png",
-  "./assets/runner.png",
-  "./assets/brute.png",
+  "./assets/shambler-walk.png",
+  "./assets/runner-walk.png",
+  "./assets/brute-walk.png",
   "./assets/blood.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
