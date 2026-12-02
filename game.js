@@ -6,10 +6,22 @@
   var WORLD_FALLBACK_W = 1792;
   var WORLD_FALLBACK_H = 1008;
   var KIND = {
-    shambler: { hp: 100, speed: 0.052, cell: 470, weave: 0.025, dmg: 8, label: "shambler" },
-    runner: { hp: 80, speed: 0.098, cell: 450, weave: 0.09, dmg: 14, label: "runner" },
-    brute: { hp: 200, speed: 0.036, cell: 540, weave: 0.012, dmg: 22, label: "brute" }
+    shambler: { hp: 100, speed: 0.034, cell: 470, weave: 0.025, dmg: 8, label: "shambler" },
+    runner: { hp: 80, speed: 0.063, cell: 450, weave: 0.055, dmg: 14, label: "runner" },
+    brute: { hp: 200, speed: 0.023, cell: 540, weave: 0.012, dmg: 22, label: "brute" }
   };
+  var SWAY_IDLE = 4;
+  var SWAY_HELD = 1;
+  var SWAY_EXHAUST = 8;
+  var SWAY_HURT = 2;
+  var SHAKE_KILL = 3;
+  var SHAKE_FIRE = 4;
+  var SHAKE_HURT = 6;
+  var RECOIL_KICK = 5.5;
+  var RECOIL_RECOVER = 10;
+  var WAVE_SPEED_RUNNER = 2.6e-3;
+  var WAVE_SPEED_OTHER = 1.6e-3;
+  var WAVE_DEPTH_SCALE = 0.01;
   function clamp(v, a, b) {
     return Math.max(a, Math.min(b, v));
   }
@@ -129,6 +141,7 @@
     let banner = "";
     let bannerT = 0;
     let shake = 0;
+    let recoil = 0;
     let hitstop = 0;
     let hurt = 0;
     let wind = 0;
@@ -273,7 +286,7 @@
         lane,
         hp: spec.hp,
         maxHp: spec.hp,
-        speed: spec.speed + wave * (kind === "runner" ? 4e-3 : 25e-4),
+        speed: spec.speed + wave * (kind === "runner" ? WAVE_SPEED_RUNNER : WAVE_SPEED_OTHER),
         leg: 1,
         state: "walk",
         anim: Math.random() * 4,
@@ -291,11 +304,11 @@
         viewW = worldW;
         viewH = viewW / aspect;
       }
-      const amp = (breathHeld && breath > 0.02 ? 1.4 : 7 + (1 - breath) * 14 + (hurt > 0 ? 4 : 0)) * (reduceMotion ? 0.25 : 1) * (1 + gasp);
+      const amp = (breathHeld && breath > 0.02 ? SWAY_HELD : SWAY_IDLE + (1 - breath) * SWAY_EXHAUST + (hurt > 0 ? SWAY_HURT : 0)) * (reduceMotion ? 0.25 : 1) * (1 + gasp);
       const swayX = Math.sin(swayT * 1.35) * amp + Math.sin(swayT * 0.47) * amp * 0.35;
       const swayY = Math.cos(swayT * 1.05) * amp * 0.62;
       const cx = clamp(lookX + swayX, viewW / 2, worldW - viewW / 2);
-      const cy = clamp(lookY + swayY, viewH / 2, worldH - viewH / 2);
+      const cy = clamp(lookY + swayY - recoil, viewH / 2, worldH - viewH / 2);
       return { cx, cy, viewW, viewH, swayX, swayY };
     }
     function screenScale(cam) {
@@ -362,7 +375,7 @@
           z.state = "dead";
           z.deadT = 0;
           audio.hit(true);
-          if (!reduceMotion) shake = Math.max(shake, 5);
+          if (!reduceMotion) shake = Math.max(shake, SHAKE_KILL);
         } else {
           audio.hit(false);
           z.depth = Math.max(0.04, z.depth - 0.012);
@@ -398,8 +411,8 @@
       const flight = 0.09 + metersOf(depth) / 740;
       mag -= 1;
       bolt = 1.18;
-      shake = Math.max(shake, reduceMotion ? 0 : 7);
-      lookY = clamp(lookY - 10 / zoom, 0, worldH);
+      shake = Math.max(shake, reduceMotion ? 0 : SHAKE_FIRE);
+      recoil += reduceMotion ? 0 : RECOIL_KICK / zoom;
       shots.push({ life: 0, flight, aimX: aim.x, aimY: aim.y, wind, resolved: false });
       audio.shot();
     }
@@ -428,6 +441,7 @@
       shots.length = 0;
       breath = 1;
       hurt = 0;
+      recoil = 0;
       beginWave(1, true);
     }
     function die() {
@@ -464,6 +478,10 @@
       const sim = hitstop > 0 ? dt * 0.2 : dt;
       hitstop = Math.max(0, hitstop - dt);
       shake = Math.max(0, shake - dt * 18);
+      if (recoil !== 0) {
+        recoil -= recoil * (1 - Math.exp(-dt * RECOIL_RECOVER));
+        if (Math.abs(recoil) < 0.02) recoil = 0;
+      }
       hurt = Math.max(0, hurt - dt);
       gasp = Math.max(0, gasp - dt);
       if (breathHeld && breath > 0) breath = Math.max(0, breath - dt * 0.28);
@@ -515,7 +533,7 @@
           if (z.attackCd <= 0) {
             hp -= KIND[z.kind].dmg;
             hurt = 0.35;
-            shake = Math.max(shake, 9);
+            shake = Math.max(shake, SHAKE_HURT);
             audio.hurt();
             z.attackCd = 0.85;
             if (hp <= 0) {
@@ -526,7 +544,7 @@
           }
           continue;
         }
-        z.depth += z.speed * z.leg * sim * (1 + wave * 0.015);
+        z.depth += z.speed * z.leg * sim * (1 + wave * WAVE_DEPTH_SCALE);
         if (z.depth > threat) threat = z.depth;
       }
       if (threat > 0.72 && Math.random() < dt * (threat > 0.9 ? 2.4 : 1.1)) audio.heart();
@@ -579,8 +597,8 @@
       const radius = Math.min(cssW, cssH) * 0.44;
       const cam = camera();
       const scale = screenScale(cam);
-      const jx = (Math.random() - 0.5) * shake;
-      const jy = (Math.random() - 0.5) * shake;
+      const jx = Math.sin(swayT * 37.1) * shake * 0.55;
+      const jy = Math.cos(swayT * 29.7) * shake * 0.55;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = "#070806";
