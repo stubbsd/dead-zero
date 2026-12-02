@@ -22,6 +22,12 @@
   var WAVE_SPEED_RUNNER = 2.6e-3;
   var WAVE_SPEED_OTHER = 1.6e-3;
   var WAVE_DEPTH_SCALE = 0.01;
+  var ZOOM_WIDE = 1.6;
+  var ZOOM_SCOPED = 3.8;
+  var ZOOM_MIN = 1.4;
+  var ZOOM_MAX = 5;
+  var ZOOM_TRANSITION = 0.22;
+  var SCOPED_SENS = 0.55;
   function clamp(v, a, b) {
     return Math.max(a, Math.min(b, v));
   }
@@ -92,7 +98,7 @@
       <ul>
         <li>The centre chevron is zeroed at 100 metres. The marks under it are 200, 300 and 400.</li>
         <li>Put the mark on the head, not the crosshair. Wind slides the marks. Lead anything that runs.</li>
-        <li>Shift steadies the glass. It does not last. R reloads. V changes the glass.</li>
+        <li>Shift steadies the glass. It does not last. R reloads. V or Glass steps the magnification. Scroll or pinch to adjust.</li>
       </ul>
       <button type="button" id="dz-start">Take the glass</button>
       <p class="dz-note">Grown-up. Drag the glass to look. Click or Fire to shoot. A and D look left and right.</p>
@@ -120,7 +126,10 @@
     let phase = "brief";
     let lookX = WORLD_FALLBACK_W / 2;
     let lookY = WORLD_FALLBACK_H * 0.62;
-    let zoom = 1.7;
+    let zoom = ZOOM_WIDE;
+    let zoomTarget = ZOOM_WIDE;
+    let zoomFrom = ZOOM_WIDE;
+    let zoomBlend = 1;
     let breath = 1;
     let breathHeld = false;
     let gasp = 0;
@@ -154,6 +163,10 @@
     let dragging = false;
     let dragDist = 0;
     let pointerId = null;
+    const pointers = /* @__PURE__ */ new Map();
+    let pinching = false;
+    let pinchStartDist = 0;
+    let pinchStartZoom = ZOOM_WIDE;
     let cssW = 1;
     let cssH = 1;
     let reticleX = 0;
@@ -422,9 +435,23 @@
       reload = 1.85;
       audio.bolt();
     }
+    function lookSens() {
+      return lerp(1, SCOPED_SENS, clamp((zoom - ZOOM_WIDE) / (ZOOM_SCOPED - ZOOM_WIDE), 0, 1));
+    }
+    function setZoomTarget(value) {
+      const next = clamp(value, ZOOM_MIN, ZOOM_MAX);
+      if (Math.abs(next - zoomTarget) < 1e-4) {
+        glassBtn.classList.toggle("is-on", zoomTarget > (ZOOM_WIDE + ZOOM_SCOPED) / 2);
+        return;
+      }
+      zoomFrom = zoom;
+      zoomTarget = next;
+      zoomBlend = 0;
+      glassBtn.classList.toggle("is-on", zoomTarget > (ZOOM_WIDE + ZOOM_SCOPED) / 2);
+    }
     function toggleZoom() {
-      zoom = zoom > 2 ? 1.55 : 2.65;
-      glassBtn.classList.toggle("is-on", zoom > 2);
+      const mid = (ZOOM_WIDE + ZOOM_SCOPED) / 2;
+      setZoomTarget(zoomTarget > mid ? ZOOM_WIDE : ZOOM_SCOPED);
     }
     function engage() {
       audio.unlock();
@@ -442,6 +469,11 @@
       breath = 1;
       hurt = 0;
       recoil = 0;
+      zoom = ZOOM_WIDE;
+      zoomTarget = ZOOM_WIDE;
+      zoomFrom = ZOOM_WIDE;
+      zoomBlend = 1;
+      glassBtn.classList.remove("is-on");
       beginWave(1, true);
     }
     function die() {
@@ -490,6 +522,12 @@
         breathHeld = false;
         gasp = 0.7;
       }
+      if (zoomBlend < 1) {
+        zoomBlend = Math.min(1, zoomBlend + dt / ZOOM_TRANSITION);
+        const ease = zoomBlend * zoomBlend * (3 - 2 * zoomBlend);
+        zoom = lerp(zoomFrom, zoomTarget, ease);
+        if (zoomBlend >= 1) zoom = zoomTarget;
+      }
       let panX = 0;
       let panY = 0;
       if (keys.has("KeyA") || keys.has("ArrowLeft")) panX -= 1;
@@ -497,7 +535,8 @@
       if (keys.has("KeyW") || keys.has("ArrowUp")) panY -= 1;
       if (keys.has("KeyS") || keys.has("ArrowDown")) panY += 1;
       const camNow = camera();
-      const pan = camNow.viewW * 0.48 * dt;
+      const sens = lookSens();
+      const pan = camNow.viewW * 0.48 * dt * sens;
       lookX = clamp(lookX + panX * pan, 40, worldW - 40);
       lookY = clamp(lookY + panY * pan * (cssH / cssW), 40, worldH - 40);
       bolt = Math.max(0, bolt - sim);
@@ -789,6 +828,18 @@
       keys.clear();
       breathHeld = false;
       dragging = false;
+      pinching = false;
+      pointers.clear();
+      pointerId = null;
+    }
+    function pointerPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+    function pinchDistance() {
+      if (pointers.size < 2) return 0;
+      const pts = [...pointers.values()];
+      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     }
     function onPointerDown(e) {
       if (e.target.closest("button")) return;
@@ -798,26 +849,64 @@
         toggleZoom();
         return;
       }
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      pointers.set(e.pointerId, pointerPos(e));
+      canvas.setPointerCapture(e.pointerId);
+      if (pointers.size >= 2) {
+        pinching = true;
+        dragging = false;
+        dragDist = 0;
+        pointerId = null;
+        pinchStartDist = pinchDistance();
+        pinchStartZoom = zoomTarget;
+        return;
+      }
       dragging = true;
       dragDist = 0;
       pointerId = e.pointerId;
-      canvas.setPointerCapture(e.pointerId);
     }
     function onPointerMove(e) {
+      if (pointers.has(e.pointerId)) pointers.set(e.pointerId, pointerPos(e));
+      if (pinching && pointers.size >= 2 && pinchStartDist > 8) {
+        setZoomTarget(pinchStartZoom * (pinchDistance() / pinchStartDist));
+        return;
+      }
       if (!dragging || e.pointerId !== pointerId || phase === "brief") return;
       const cam = camera();
       const scale = cssW / cam.viewW;
-      lookX = clamp(lookX + e.movementX / scale, 40, worldW - 40);
-      lookY = clamp(lookY + e.movementY / scale, 40, worldH - 40);
+      const sens = lookSens();
+      lookX = clamp(lookX + e.movementX / scale * sens, 40, worldW - 40);
+      lookY = clamp(lookY + e.movementY / scale * sens, 40, worldH - 40);
       dragDist += Math.abs(e.movementX) + Math.abs(e.movementY);
     }
     function onPointerUp(e) {
+      pointers.delete(e.pointerId);
+      if (pinching) {
+        if (pointers.size < 2) {
+          pinching = false;
+          pinchStartDist = 0;
+          if (pointers.size === 1) {
+            pointerId = [...pointers.keys()][0];
+            dragging = true;
+            dragDist = 999;
+          } else {
+            dragging = false;
+            pointerId = null;
+          }
+        }
+        return;
+      }
       if (e.pointerId !== pointerId) return;
       const tap = dragDist < 8 && e.pointerType !== "touch";
       dragging = false;
       pointerId = null;
       if (tap) fire();
+    }
+    function onWheel(e) {
+      if (phase === "brief" || phase === "dead") return;
+      e.preventDefault();
+      const step = e.deltaY > 0 ? -0.28 : 0.28;
+      setZoomTarget(zoomTarget + step);
     }
     startBtn.addEventListener("click", () => {
       audio.unlock();
@@ -850,6 +939,7 @@
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("visibilitychange", onHide);
     function onHide() {
@@ -864,7 +954,11 @@
       },
       getLookX: () => lookX,
       getYaw: () => 0,
-      getSpeed: () => phase === "play" ? 1 : 0
+      getSpeed: () => phase === "play" ? 1 : 0,
+      getZoom: () => zoom,
+      getZoomTarget: () => zoomTarget,
+      setZoomTarget,
+      toggleZoom
     };
     const cleanups = [];
     function resizeObserve() {
@@ -886,6 +980,7 @@
         window.removeEventListener("keyup", onKeyUp);
         window.removeEventListener("blur", onBlur);
         document.removeEventListener("visibilitychange", onHide);
+        canvas.removeEventListener("wheel", onWheel);
         audio.close();
         delete window.__controlsTest;
         for (const fn of cleanups) fn();
