@@ -14,10 +14,9 @@ The street plate and the zombie sheets are stored with Git LFS (`assets/*.png`, 
 
 - Drag the glass to look. A and D (or the arrow keys) look left and right.
 - Click, or the Fire button, to shoot. Touch screens use the Fire button so a drag does not waste a round.
-- The centre of the reticle is zeroed at 100 metres. The marks below it are 200, 300 and 400. Put the mark on the head.
-- Wind slides those marks. Lead runners. Shift (or Breath) steadies the glass until your breath runs out.
+- The red dot in the centre of the reticle is exactly where the round lands. Lead runners. Shift (or Breath) steadies the glass until your breath runs out.
 - R reloads. V, or Glass, steps between low and high magnification. Scroll or pinch to adjust. Five rounds in the rifle.
-- Head shots stop anything. Brutes take two in the chest.
+- Head shots stop anything. Body shots take two. Arms and legs do little, but a leg hit slows them.
 
 ## Licence
 

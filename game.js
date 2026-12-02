@@ -14,6 +14,10 @@
   var WALK_COLS = 4;
   var ATTACK_CADENCE = 1.1;
   var LANE_SPREAD = 0.62;
+  var ZONE_CELL = 96;
+  var ZONE = { 1: "head", 2: "torso", 3: "arm", 4: "leg" };
+  var TORSO_DMG = { shambler: 60, runner: 50, brute: 100 };
+  var LIMB_DMG = { shambler: 35, runner: 35, brute: 25 };
   var SWAY_IDLE = 4;
   var SWAY_HELD = 1;
   var SWAY_EXHAUST = 8;
@@ -43,13 +47,6 @@
   }
   function metersOf(depth) {
     return 36 + 444 * (1 - clamp(depth, 0, 1));
-  }
-  function dropWorld(meters) {
-    const rel = (meters / 100) ** 2 - 1;
-    return rel * 6;
-  }
-  function windWorld(meters, windMs) {
-    return windMs * (meters / 100) * 2.35;
   }
   function loadImage(src) {
     return new Promise((resolve) => {
@@ -103,8 +100,8 @@
       <h1>Dead Zero</h1>
       <p class="dz-lead">The street is already gone. You have a bolt gun, five in the magazine, and whatever is left in the cans.</p>
       <ul>
-        <li>The centre chevron is zeroed at 100 metres. The marks under it are 200, 300 and 400.</li>
-        <li>Put the mark on the head, not the crosshair. Wind slides the marks. Lead anything that runs.</li>
+        <li>The red dot is where the round lands. Put it on the head.</li>
+        <li>Head shots drop anything. Body shots take two. Arms and legs only slow them down.</li>
         <li>Shift steadies the glass. It does not last. R reloads. V or Glass steps the magnification. Scroll or pinch to adjust.</li>
       </ul>
       <button type="button" id="dz-start">Take the glass</button>
@@ -159,6 +156,7 @@
     let shake = 0;
     let recoil = 0;
     let muzzle = 0;
+    let lastHit = null;
     let hitstop = 0;
     let hurt = 0;
     let wind = 0;
@@ -185,6 +183,23 @@
     const glass = [];
     const puffs = [];
     const record = readRecord();
+    const zones = { shambler: null, runner: null, brute: null };
+    function readZones(img) {
+      if (!img) return null;
+      try {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        g.drawImage(img, 0, 0);
+        const data = g.getImageData(0, 0, c.width, c.height).data;
+        const ids = new Uint8Array(c.width * c.height);
+        for (let i = 0; i < ids.length; i++) ids[i] = Math.round(data[i * 4] / 50);
+        return { w: c.width, h: c.height, ids };
+      } catch {
+        return null;
+      }
+    }
     const art = {
       street: null,
       shambler: null,
@@ -193,14 +208,20 @@
       blood: null
     };
     void (async () => {
-      const [street, shambler, runner, brute, blood] = await Promise.all([
+      const [street, shambler, runner, brute, blood, zShambler, zRunner, zBrute] = await Promise.all([
         loadImage(`${assetBase}assets/street.jpg`),
         loadImage(`${assetBase}assets/shambler-walk.png`),
         loadImage(`${assetBase}assets/runner-walk.png`),
         loadImage(`${assetBase}assets/brute-walk.png`),
-        loadImage(`${assetBase}assets/blood.png`)
+        loadImage(`${assetBase}assets/blood.png`),
+        loadImage(`${assetBase}assets/shambler-zones.png`),
+        loadImage(`${assetBase}assets/runner-zones.png`),
+        loadImage(`${assetBase}assets/brute-zones.png`)
       ]);
       if (!alive) return;
+      zones.shambler = readZones(zShambler);
+      zones.runner = readZones(zRunner);
+      zones.brute = readZones(zBrute);
       art.street = street;
       art.shambler = shambler;
       art.runner = runner;
@@ -337,12 +358,56 @@
     function screenScale(cam) {
       return cssW / cam.viewW;
     }
+    function shakeOffset() {
+      return { x: Math.sin(swayT * 37.1) * shake * 0.55, y: Math.cos(swayT * 29.7) * shake * 0.55 };
+    }
     function worldFromReticle(cam) {
+      // The world point drawn under the crosshair centre: draw() maps (cam.cx, cam.cy)
+      // to (reticleX + jx, reticleY + jy), so undo the shake offset and nothing else.
       const scale = screenScale(cam);
-      return {
-        x: cam.cx + (reticleX - cssW / 2) / scale,
-        y: cam.cy + (reticleY - cssH / 2) / scale
-      };
+      const j = shakeOffset();
+      return { x: cam.cx - j.x / scale, y: cam.cy - j.y / scale };
+    }
+    function zoneAt(z, wx, wy) {
+      // Zone under a world point on this zombie's current drawn frame, using the
+      // same feet anchor and cell size as draw(): dest box (-cell/2, -0.9 cell, cell, cell).
+      const box = bodyOf(z);
+      const u = (wx - box.feetX) / box.cell + 0.5;
+      const v = (wy - box.feetY) / box.cell + 0.9;
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
+      const map = zones[z.kind];
+      const f = walkFrame(z);
+      if (!map) {
+        if (wx < box.x || wx > box.x + box.w || wy < box.y || wy > box.y + box.h) return 0;
+        const rel = (wy - box.y) / box.h;
+        return rel < 0.14 ? 1 : rel < 0.5 ? 2 : 4;
+      }
+      const col = f % WALK_COLS;
+      const row = Math.floor(f / WALK_COLS);
+      const zx = col * ZONE_CELL + Math.floor(u * ZONE_CELL);
+      const zy = row * ZONE_CELL + Math.floor(v * ZONE_CELL);
+      return map.ids[zy * map.w + zx] || 0;
+    }
+    function zoneCentroid(z, id, side = 0) {
+      const map = zones[z.kind];
+      if (!map) return null;
+      const f = walkFrame(z);
+      const col = f % WALK_COLS;
+      const row = Math.floor(f / WALK_COLS);
+      let sx = 0, sy = 0, n = 0;
+      for (let y = 0; y < ZONE_CELL; y++) {
+        for (let x = 0; x < ZONE_CELL; x++) {
+          if (side < 0 && x >= ZONE_CELL / 2 || side > 0 && x < ZONE_CELL / 2) continue;
+          if (map.ids[(row * ZONE_CELL + y) * map.w + col * ZONE_CELL + x] === id) {
+            sx += x + 0.5;
+            sy += y + 0.5;
+            n++;
+          }
+        }
+      }
+      if (!n) return null;
+      const box = bodyOf(z);
+      return { x: box.feetX + (sx / n / ZONE_CELL - 0.5) * box.cell, y: box.feetY + (sy / n / ZONE_CELL - 0.9) * box.cell };
     }
     function toast(x, y, text, tone) {
       floaters.push({ x, y, text, life: 1.15, tone });
@@ -361,61 +426,56 @@
     function resolveShot(shot) {
       const cam = camera();
       const ordered = zombies.filter((z) => z.state !== "dead").sort((a, b) => b.depth - a.depth);
+      const poiX = shot.aimX;
+      const poiY = shot.aimY;
       for (const z of ordered) {
+        const id = zoneAt(z, poiX, poiY);
+        if (!id) continue;
+        const zone = ZONE[id];
         const m2 = metersOf(z.depth);
-        const poiX2 = shot.aimX + windWorld(m2, shot.wind);
-        const poiY2 = shot.aimY + dropWorld(m2);
         const box = bodyOf(z);
-        if (poiX2 < box.x || poiX2 > box.x + box.w || poiY2 < box.y || poiY2 > box.y + box.h) continue;
-        const rel = (poiY2 - box.y) / box.h;
-        const zone = rel < 0.2 ? "head" : rel < 0.52 ? "chest" : "leg";
-        const spec = KIND[z.kind];
         let gained = 0;
         let label = "";
         if (zone === "head") {
           z.hp = 0;
           gained = Math.round((160 + m2) * (1 + Math.min(streak, 8) * 0.12));
-          label = m2 >= 280 ? "LONG SHOT" : "CRANIAL";
-          streak += 1;
+          label = m2 >= 280 ? "LONG HEADSHOT" : "HEADSHOT";
           hitstop = reduceMotion ? 0 : 0.12;
-        } else if (zone === "chest") {
-          const dmg = z.kind === "brute" ? 100 : spec.hp;
-          z.hp -= dmg;
-          gained = Math.round((70 + m2 * 0.35) * (1 + Math.min(streak, 8) * 0.1));
-          label = z.hp <= 0 ? "CENTER" : "HIT";
-          streak += 1;
+        } else if (zone === "torso") {
+          z.hp -= TORSO_DMG[z.kind];
+          gained = Math.round((60 + m2 * 0.3) * (1 + Math.min(streak, 8) * 0.1));
+          label = z.hp <= 0 ? "BODY KILL" : "BODY";
         } else {
-          z.hp -= z.kind === "brute" ? 28 : 40;
-          z.leg = Math.min(z.leg, 0.52);
-          gained = 30;
-          label = "LEG";
-          streak += 1;
+          z.hp -= LIMB_DMG[z.kind];
+          if (zone === "leg") z.leg = Math.min(z.leg, 0.52);
+          gained = 25;
+          label = zone === "leg" ? "LEG" : "ARM";
         }
+        streak += 1;
         z.flash = 0.12;
         score += gained;
-        toast(box.feetX, box.y, `${label}  ${gained}`, zone === "head" ? "brass" : "bone");
+        lastHit = { id: z.id, kind: z.kind, zone, killed: z.hp <= 0, x: poiX, y: poiY };
+        toast(box.feetX, box.y - (zone === "head" ? 18 : 0), `${label}  ${gained}`, zone === "head" ? "brass" : "bone");
         if (z.hp <= 0) {
           z.state = "dead";
           z.deadT = 0;
-          audio.hit(true);
+          if (zone === "head") audio.headshot();
+          else audio.hit(true);
           if (!reduceMotion) shake = Math.max(shake, SHAKE_KILL);
         } else {
           audio.hit(false);
           z.depth = Math.max(0.04, z.depth - 0.012);
         }
         const scale = screenScale(cam);
-        const sx = reticleX + (poiX2 - cam.cx) * scale;
-        const sy = reticleY + (poiY2 - cam.cy) * scale;
-        splat(sx, sy);
-        puffs.push({ x: poiX2, y: poiY2, life: 0.28, frame: 2 });
+        const sx = reticleX + (poiX - cam.cx) * scale;
+        const sy = reticleY + (poiY - cam.cy) * scale;
+        if (zone === "head") splat(sx, sy);
+        puffs.push({ x: poiX, y: poiY, life: zone === "head" ? 0.42 : 0.28, frame: zone === "head" ? 3 : 2, size: zone === "head" ? 1.6 : 1 });
         save();
         return;
       }
       streak = 0;
-      const depth = depthAtY(shot.aimY);
-      const m = metersOf(depth);
-      const poiX = shot.aimX + windWorld(m, shot.wind);
-      const poiY = shot.aimY + dropWorld(m);
+      lastHit = { id: 0, kind: null, zone: "miss", killed: false, x: poiX, y: poiY };
       puffs.push({ x: poiX, y: poiY, life: 0.22, frame: 0 });
       audio.miss();
     }
@@ -655,8 +715,9 @@
       const radius = Math.min(cssW, cssH) * 0.44;
       const cam = camera();
       const scale = screenScale(cam);
-      const jx = Math.sin(swayT * 37.1) * shake * 0.55;
-      const jy = Math.cos(swayT * 29.7) * shake * 0.55;
+      const j = shakeOffset();
+      const jx = j.x;
+      const jy = j.y;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = "#070806";
@@ -693,10 +754,14 @@
           ctx.fillStyle = z.kind === "brute" ? "#3e4a36" : z.kind === "runner" ? "#6d6458" : "#51483e";
           ctx.fillRect(-box.w / 2, -box.h, box.w, box.h);
         }
-        if (z.flash > 0) {
+        if (z.flash > 0 && img) {
+          // Brighten the sprite itself rather than a square around it.
+          const frame3 = z.state === "dead" ? 0 : walkFrame(z);
+          const fw3 = img.width / WALK_COLS;
+          const fh3 = img.height / (WALK_FRAMES / WALK_COLS);
           ctx.globalCompositeOperation = "lighter";
-          ctx.fillStyle = `rgba(255,240,220,${z.flash * 4})`;
-          ctx.fillRect(-cell / 2, -cell, cell, cell);
+          ctx.globalAlpha = clamp(z.flash * 5, 0, 0.6);
+          ctx.drawImage(img, frame3 % WALK_COLS * fw3, Math.floor(frame3 / WALK_COLS) * fh3, fw3, fh3, -cell / 2, -cell * 0.9, cell, cell);
         }
         ctx.restore();
       }
@@ -713,10 +778,10 @@
           Math.floor(frame2 / 2) * fh,
           fw,
           fh,
-          puff.x - 36,
-          puff.y - 36,
-          72,
-          72
+          puff.x - 36 * (puff.size || 1),
+          puff.y - 36 * (puff.size || 1),
+          72 * (puff.size || 1),
+          72 * (puff.size || 1)
         );
         ctx.globalAlpha = 1;
       }
@@ -758,14 +823,13 @@
       ctx.moveTo(0, -18);
       ctx.lineTo(0, -6);
       ctx.stroke();
-      for (const mark of [200, 300, 400]) {
-        const ox = windWorld(mark, wind) * cssW / cam.viewW;
-        const oy = dropWorld(mark) * cssH / cam.viewH;
-        ctx.fillStyle = "rgba(214,206,186,0.9)";
-        ctx.fillRect(ox - 5, oy, 10, 1.4);
-        ctx.font = "600 11px 'Barlow Condensed', Impact, sans-serif";
-        ctx.fillText(String(mark / 100), ox + 8, oy + 3);
-      }
+      ctx.moveTo(0, 6);
+      ctx.lineTo(0, 18);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(196,60,48,0.95)";
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.6, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
       if (art.blood) {
         ctx.save();
@@ -811,9 +875,9 @@
       }
       const hpRatio = clamp(hp / 100, 0, 1);
       hpEl.innerHTML = `<span>HP</span><b style="--p:${hpRatio}">${Math.ceil(hp)}</b><small>W${wave}</small>`;
-      rangeEl.textContent = phase === "brief" ? "100 m zero" : `${Math.round(ranged)} m`;
+      rangeEl.textContent = phase === "brief" ? "Dot is true" : `${Math.round(ranged)} m`;
       const windAbs = Math.abs(wind);
-      windEl.textContent = windAbs < 0.35 ? "Wind calm" : `Wind ${wind < 0 ? "\u25C0" : "\u25B6"} ${windAbs.toFixed(1)}`;
+      windEl.textContent = `${zoom.toFixed(1)}\xD7`;
       const boltLabel = reload > 0 ? "RELOAD" : bolt > 0 ? "BOLT" : mag === 0 ? "EMPTY" : "READY";
       ammoEl.innerHTML = `<span>${boltLabel}</span><b>${"\u25CF".repeat(mag)}${"\u25CB".repeat(MAG - mag)}</b><small>${reserve} rnd</small><em>${score.toLocaleString("en-GB")}</em>`;
       bannerEl.textContent = phase === "pause" ? "Holding." : bannerT > 0 ? banner : "";
@@ -1008,6 +1072,28 @@
         lookX = x;
         lookY = y;
       },
+      ready() {
+        bolt = 0;
+        reload = 0;
+        mag = MAG;
+      },
+      lastHit: () => lastHit,
+      zoneCentroid(id, zone, side = 0) {
+        const z = zombies.find((q) => q.id === id);
+        const key = Number(Object.keys(ZONE).find((k) => ZONE[k] === zone));
+        return z ? zoneCentroid(z, key, side) : null;
+      },
+      aimAndFire(x, y) {
+        // Steer the glass so the crosshair centre sits on (x, y), then fire in the same task.
+        for (let i = 0; i < 4; i++) {
+          const aim = worldFromReticle(camera());
+          lookX += x - aim.x;
+          lookY += y - aim.y;
+        }
+        const aim = worldFromReticle(camera());
+        fire();
+        return { aimX: aim.x, aimY: aim.y, hit: lastHit };
+      },
       zombies: () => zombies.map((z) => ({ id: z.id, kind: z.kind, depth: z.depth, state: z.state, hp: z.hp, frame: walkFrame(z), body: bodyOf(z) }))
     };
     const cleanups = [];
@@ -1111,6 +1197,12 @@
       empty() {
         unlock();
         noise(0.03, 2200, 0.08, "highpass");
+      },
+      headshot() {
+        unlock();
+        noise(0.08, 1300, 0.26, "highpass");
+        tone(880, 0.07, 0.06, "square");
+        tone(220, 0.16, 0.12, "triangle");
       },
       hit(head) {
         unlock();

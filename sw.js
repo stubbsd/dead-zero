@@ -1,4 +1,4 @@
-const CACHE = "dead-zero-v4";
+const CACHE = "dead-zero-v5";
 const ASSETS = [
   "./",
   "./index.html",
@@ -8,6 +8,9 @@ const ASSETS = [
   "./assets/shambler-walk.png",
   "./assets/runner-walk.png",
   "./assets/brute-walk.png",
+  "./assets/shambler-zones.png",
+  "./assets/runner-zones.png",
+  "./assets/brute-zones.png",
   "./assets/blood.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
