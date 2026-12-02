@@ -61,9 +61,17 @@ def ok(path: Path, size: int) -> bool:
     return True
 
 
+def present(path: Path) -> bool:
+    """True when the checkout already has the real image (LFS materialised), whatever its size."""
+    if not path.exists():
+        return False
+    head = path.read_bytes()[:8]
+    return head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8")
+
+
 def main() -> None:
     Path(".gitattributes").write_text(ATTRS)
-    if all(ok(path, size) for path, (_, size) in FILES.items()):
+    if all(present(path) for path in FILES):
         print("art already present")
         return
     for path, (url, size) in FILES.items():

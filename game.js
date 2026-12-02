@@ -13,6 +13,7 @@
   var WALK_FRAMES = 8;
   var WALK_COLS = 4;
   var ATTACK_CADENCE = 1.1;
+  var LANE_SPREAD = 0.62;
   var SWAY_IDLE = 4;
   var SWAY_HELD = 1;
   var SWAY_EXHAUST = 8;
@@ -293,13 +294,13 @@
       const kind = queue.shift();
       if (!kind) return;
       const spec = KIND[kind];
-      let lane = (Math.random() * 2 - 1) * 0.82;
+      let lane = (Math.random() * 2 - 1) * LANE_SPREAD;
       for (let attempt = 0; attempt < 6; attempt++) {
         const crowded = zombies.some(
           (z) => z.state !== "dead" && Math.abs(z.lane - lane) < 0.18 && z.depth < 0.28
         );
         if (!crowded) break;
-        lane = (Math.random() * 2 - 1) * 0.82;
+        lane = (Math.random() * 2 - 1) * LANE_SPREAD;
       }
       zombies.push({
         id: nextId++,
