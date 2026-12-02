@@ -20,6 +20,8 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import map_coordinates
 
+from fix_art import defringe
+
 CELL = 384
 ZCELL = 96
 FRAMES = 8
@@ -58,12 +60,11 @@ def load_figure(name, frame):
     fw, fh = sheet.width // 2, sheet.height // 2
     col, row = frame % 2, frame // 2
     cell = np.asarray(sheet.crop((col * fw, row * fh, col * fw + fw, row * fh + fh))).astype(np.float32) / 255
-    # De-fringe the magenta matte left on soft edges.
-    r, g, b, a = cell[..., 0], cell[..., 1], cell[..., 2], cell[..., 3]
-    fringe = (r - g > 0.08) & (b - g > 0.08) & (a < 0.98)
-    grey = (r + g + b) / 3 * 0.85
-    for ch in (0, 1, 2):
-        cell[..., ch] = np.where(fringe, grey, cell[..., ch])
+    # Magenta chroma-key is removed on the source sheets by tools/fix_art.py;
+    # run the same de-fringe here so a rebuild stays clean even if a source is raw.
+    cleaned = defringe(Image.fromarray((cell * 255).astype(np.uint8), "RGBA"))
+    cell = np.asarray(cleaned).astype(np.float32) / 255
+    a = cell[..., 3]
     ys, xs = np.nonzero(a > 0.1)
     y0, y1 = ys.min(), ys.max()
     # Horizontal centre from the hip band so the stance stays put.
@@ -205,7 +206,8 @@ def main():
         for f in range(FRAMES):
             img, label = render_frame(rest, f / FRAMES, p)
             col, row = f % COLS, f // COLS
-            sheet.paste(Image.fromarray((img * 255 + 0.5).astype(np.uint8), "RGBA"), (col * CELL, row * CELL))
+            frame_im = defringe(Image.fromarray((img * 255 + 0.5).astype(np.uint8), "RGBA"), passes=8)
+            sheet.paste(frame_im, (col * CELL, row * CELL))
             z = downsample_labels(label)
             zones[row * ZCELL:(row + 1) * ZCELL, col * ZCELL:(col + 1) * ZCELL, 0] = z * 50
             for zi in range(5):
