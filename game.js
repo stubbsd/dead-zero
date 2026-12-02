@@ -28,6 +28,9 @@
   var ZOOM_MAX = 5;
   var ZOOM_TRANSITION = 0.22;
   var SCOPED_SENS = 0.55;
+  var BOLT_TIME = 0.85;
+  var SHOT_FLIGHT = 0;
+  var MUZZLE_TIME = 0.08;
   function clamp(v, a, b) {
     return Math.max(a, Math.min(b, v));
   }
@@ -151,6 +154,7 @@
     let bannerT = 0;
     let shake = 0;
     let recoil = 0;
+    let muzzle = 0;
     let hitstop = 0;
     let hurt = 0;
     let wind = 0;
@@ -420,14 +424,19 @@
       }
       const cam = camera();
       const aim = worldFromReticle(cam);
-      const depth = depthAtY(aim.y);
-      const flight = 0.09 + metersOf(depth) / 740;
+      const flight = SHOT_FLIGHT;
       mag -= 1;
-      bolt = 1.18;
+      bolt = BOLT_TIME;
+      muzzle = MUZZLE_TIME;
       shake = Math.max(shake, reduceMotion ? 0 : SHAKE_FIRE);
       recoil += reduceMotion ? 0 : RECOIL_KICK / zoom;
-      shots.push({ life: 0, flight, aimX: aim.x, aimY: aim.y, wind, resolved: false });
+      const shot = { life: 0, flight, aimX: aim.x, aimY: aim.y, wind, resolved: false };
+      shots.push(shot);
       audio.shot();
+      if (flight <= 0) {
+        shot.resolved = true;
+        resolveShot(shot);
+      }
     }
     function startReload() {
       if (phase !== "play" || reload > 0 || bolt > 0.2) return;
@@ -469,6 +478,7 @@
       breath = 1;
       hurt = 0;
       recoil = 0;
+      muzzle = 0;
       zoom = ZOOM_WIDE;
       zoomTarget = ZOOM_WIDE;
       zoomFrom = ZOOM_WIDE;
@@ -514,6 +524,7 @@
         recoil -= recoil * (1 - Math.exp(-dt * RECOIL_RECOVER));
         if (Math.abs(recoil) < 0.02) recoil = 0;
       }
+      muzzle = Math.max(0, muzzle - dt);
       hurt = Math.max(0, hurt - dt);
       gasp = Math.max(0, gasp - dt);
       if (breathHeld && breath > 0) breath = Math.max(0, breath - dt * 0.28);
@@ -777,6 +788,15 @@
         }
         ctx.restore();
       }
+      if (muzzle > 0) {
+        const glow = clamp(muzzle / MUZZLE_TIME, 0, 1);
+        const flash = ctx.createRadialGradient(reticleX, cssH * 0.78, 6, reticleX, cssH * 0.86, Math.max(cssW, cssH) * 0.42);
+        flash.addColorStop(0, `rgba(255,236,190,${0.72 * glow})`);
+        flash.addColorStop(0.28, `rgba(255,150,48,${0.3 * glow})`);
+        flash.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = flash;
+        ctx.fillRect(0, 0, cssW, cssH);
+      }
       if (hurt > 0) {
         ctx.fillStyle = `rgba(120,24,18,${hurt * 0.45})`;
         ctx.fillRect(0, 0, cssW, cssH);
@@ -931,7 +951,12 @@
       audio.unlock();
       toggleZoom();
     });
-    fireBtn.addEventListener("click", () => fire());
+    fireBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      audio.unlock();
+      fire();
+    });
+    fireBtn.addEventListener("click", (e) => e.preventDefault());
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
@@ -958,7 +983,10 @@
       getZoom: () => zoom,
       getZoomTarget: () => zoomTarget,
       setZoomTarget,
-      toggleZoom
+      toggleZoom,
+      fire,
+      getBolt: () => bolt,
+      getMuzzle: () => muzzle
     };
     const cleanups = [];
     function resizeObserve() {
@@ -991,6 +1019,7 @@
   function makeAudio() {
     let ctx = null;
     let lastHeart = 0;
+    const noiseBuffers = /* @__PURE__ */ new Map();
     function context() {
       if (!ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -998,18 +1027,30 @@
       }
       return ctx;
     }
+    function noiseBuffer(duration) {
+      const c = context();
+      const key = `${duration}|${c.sampleRate}`;
+      let buffer = noiseBuffers.get(key);
+      if (buffer) return buffer;
+      const count = Math.max(1, Math.floor(c.sampleRate * duration));
+      buffer = c.createBuffer(1, count, c.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < count; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / count);
+      noiseBuffers.set(key, buffer);
+      return buffer;
+    }
+    function preload() {
+      for (const duration of [0.16, 0.08, 0.06, 0.05, 0.04, 0.03]) noiseBuffer(duration);
+    }
     function unlock() {
       const c = context();
       if (c.state === "suspended") void c.resume();
+      preload();
     }
     function noise(duration, freq, gain, type = "lowpass") {
       const c = context();
-      const count = Math.floor(c.sampleRate * duration);
-      const buffer = c.createBuffer(1, count, c.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < count; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / count);
       const src = c.createBufferSource();
-      src.buffer = buffer;
+      src.buffer = noiseBuffer(duration);
       const filter = c.createBiquadFilter();
       filter.type = type;
       filter.frequency.value = freq;
@@ -1072,6 +1113,7 @@
       close() {
         if (ctx) void ctx.close();
         ctx = null;
+        noiseBuffers.clear();
       }
     };
   }
