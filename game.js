@@ -105,7 +105,7 @@
       <div class="dz-actions">
         <button type="button" id="dz-breath">Breath</button>
         <button type="button" id="dz-reload">Reload</button>
-        <button type="button" id="dz-glass">Glass</button>
+        <button type="button" id="dz-glass">Scope</button>
         <button type="button" class="dz-fire" id="dz-fire">Fire</button>
       </div>
     </div>
@@ -116,10 +116,10 @@
       <ul>
         <li>The red dot is where the round lands. Put it on the head.</li>
         <li>Head shots drop anything. Body shots take two. Arms and legs only slow them down.</li>
-        <li>Shift steadies the glass. It does not last. R reloads. V or Glass steps the magnification. Scroll or pinch to adjust.</li>
+        <li>Shift steadies your aim. It does not last. R reloads instantly. V or Scope steps the magnification. Scroll or pinch to adjust.</li>
       </ul>
-      <button type="button" id="dz-start">Take the glass</button>
-      <p class="dz-note">Grown-up. Drag the glass to look. Click or Fire to shoot. A and D look left and right.</p>
+      <button type="button" id="dz-start">Start</button>
+      <p class="dz-note">Grown-up. Drag to look. Click or Fire to shoot. A and D look left and right.</p>
     </section>
   `;
     root2.append(style, wrap);
@@ -713,7 +713,7 @@
       card.querySelector(".dz-lead").textContent = `Wave ${wave}. Score ${score.toLocaleString("en-GB")}. Best ${record.bestScore.toLocaleString("en-GB")}, wave ${record.bestWave}.`;
       const list = card.querySelector("ul");
       if (list instanceof HTMLElement) list.hidden = true;
-      startBtn.textContent = "Take the glass again";
+      startBtn.textContent = "Start again";
       const note = card.querySelector(".dz-note");
       if (note) note.textContent = "Same street. They do not get tired.";
     }

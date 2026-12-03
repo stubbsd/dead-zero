@@ -12,10 +12,11 @@ The street plate and the zombie sheets are stored with Git LFS (`assets/*.png`, 
 
 ## How to play
 
-- Drag the glass to look. A and D (or the arrow keys) look left and right.
+- Drag to look. A and D (or the arrow keys) look left and right.
 - Click, or the Fire button, to shoot. Touch screens use the Fire button so a drag does not waste a round.
-- The red dot in the centre of the reticle is exactly where the round lands. Lead runners. Shift (or Breath) steadies the glass until your breath runs out.
-- R reloads. V, or Glass, steps between low and high magnification. Scroll or pinch to adjust. Five rounds in the rifle.
+- The red dot in the centre of the reticle is exactly where the round lands. Lead runners. Shift (or Breath) steadies your aim until your breath runs out.
+- R, or the Reload button, instantly refills the magazine. V, or Scope, steps between low and high magnification. Scroll or pinch to adjust. Five rounds in the rifle.
+- Shoot a dynamite crate to blow up the dead around it.
 - Head shots stop anything. Body shots take two. Arms and legs do little, but a leg hit slows them.
 
 ## Licence
