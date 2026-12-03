@@ -39,6 +39,14 @@
   var BOLT_TIME = 0.85;
   var SHOT_FLIGHT = 0;
   var MUZZLE_TIME = 0.08;
+  var BG_FILES = [
+    "assets/street.jpg",
+    "assets/street-rain.jpg",
+    "assets/street-dawn.jpg",
+    "assets/street-fire.jpg",
+    "assets/street-ash.jpg"
+  ];
+  var BG_FADE = 0.9;
   var RETICLE_SWITCH_LO = 2.3;
   var RETICLE_SWITCH_HI = 2.8;
   function clamp(v, a, b) {
@@ -202,6 +210,10 @@
         return null;
       }
     }
+    const streets = [];
+    let bgIndex = 0;
+    let bgPrev = 0;
+    let bgFade = 1;
     const art = {
       street: null,
       shambler: null,
@@ -210,7 +222,7 @@
       blood: null
     };
     void (async () => {
-      const [street, shambler, runner, brute, blood, zShambler, zRunner, zBrute] = await Promise.all([
+      const [street, shambler, runner, brute, blood, zShambler, zRunner, zBrute, rain, dawn, fireBg, ash] = await Promise.all([
         loadImage(`${assetBase}assets/street.jpg`),
         loadImage(`${assetBase}assets/shambler-walk.png`),
         loadImage(`${assetBase}assets/runner-walk.png`),
@@ -218,13 +230,18 @@
         loadImage(`${assetBase}assets/blood.png`),
         loadImage(`${assetBase}assets/shambler-zones.png`),
         loadImage(`${assetBase}assets/runner-zones.png`),
-        loadImage(`${assetBase}assets/brute-zones.png`)
+        loadImage(`${assetBase}assets/brute-zones.png`),
+        loadImage(`${assetBase}assets/street-rain.jpg`),
+        loadImage(`${assetBase}assets/street-dawn.jpg`),
+        loadImage(`${assetBase}assets/street-fire.jpg`),
+        loadImage(`${assetBase}assets/street-ash.jpg`)
       ]);
       if (!alive) return;
       zones.shambler = readZones(zShambler);
       zones.runner = readZones(zRunner);
       zones.brute = readZones(zBrute);
       art.street = street;
+      streets.push(street, rain, dawn, fireBg, ash);
       art.shambler = shambler;
       art.runner = runner;
       art.brute = brute;
@@ -306,8 +323,25 @@
       }
       return list;
     }
+    function backgroundForWave(n) {
+      return (Math.max(1, n) - 1) % BG_FILES.length;
+    }
+    function setBackgroundForWave(n, instant = false) {
+      const next = backgroundForWave(n);
+      if (next === bgIndex) {
+        if (instant) {
+          bgPrev = next;
+          bgFade = 1;
+        }
+        return;
+      }
+      bgPrev = bgIndex;
+      bgIndex = next;
+      bgFade = instant || reduceMotion ? 1 : 0;
+    }
     function beginWave(n, fresh = false) {
       wave = n;
+      setBackgroundForWave(n, fresh);
       queue = queueFor(n);
       spawnIn = fresh ? 0.4 : 1.15;
       clearIn = 0;
@@ -578,6 +612,7 @@
     }
     function step(dt) {
       swayT += dt;
+      if (bgFade < 1) bgFade = Math.min(1, bgFade + dt / BG_FADE);
       windIn -= dt;
       if (windIn <= 0) {
         windTarget = (Math.random() * 2 - 1) * (4.5 + Math.min(wave, 8) * 0.35);
@@ -835,8 +870,15 @@
       ctx.translate(reticleX + jx, reticleY + jy);
       ctx.scale(scale, scale);
       ctx.translate(-cam.cx, -cam.cy);
-      if (art.street) ctx.drawImage(art.street, 0, 0, worldW, worldH);
-      else {
+      const currentBg = streets[bgIndex] || art.street;
+      const previousBg = streets[bgPrev] || art.street;
+      if (bgFade < 1 && previousBg) ctx.drawImage(previousBg, 0, 0, worldW, worldH);
+      if (currentBg) {
+        ctx.save();
+        ctx.globalAlpha = bgFade < 1 && previousBg ? bgFade : 1;
+        ctx.drawImage(currentBg, 0, 0, worldW, worldH);
+        ctx.restore();
+      } else if (!previousBg) {
         ctx.fillStyle = "#1a221c";
         ctx.fillRect(0, 0, worldW, worldH);
       }
@@ -1146,6 +1188,8 @@
       getYaw: () => 0,
       getSpeed: () => phase === "play" ? 1 : 0,
       getZoom: () => zoom,
+      beginWave,
+      getBackground: () => ({ index: bgIndex, prev: bgPrev, fade: bgFade, file: BG_FILES[bgIndex] }),
       getZoomTarget: () => zoomTarget,
       setZoomTarget,
       toggleZoom,
