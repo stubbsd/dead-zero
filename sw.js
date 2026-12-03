@@ -1,4 +1,4 @@
-const CACHE = "dead-zero-v6";
+const CACHE = "dead-zero-v7";
 const ASSETS = [
   "./",
   "./index.html",

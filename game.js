@@ -39,6 +39,8 @@
   var BOLT_TIME = 0.85;
   var SHOT_FLIGHT = 0;
   var MUZZLE_TIME = 0.08;
+  var RETICLE_SWITCH_LO = 2.3;
+  var RETICLE_SWITCH_HI = 2.8;
   function clamp(v, a, b) {
     return Math.max(a, Math.min(b, v));
   }
@@ -698,6 +700,113 @@
       } else clearIn = 0;
       bannerT = Math.max(0, bannerT - dt);
     }
+
+    function reticleBlend() {
+      const u = clamp((zoom - RETICLE_SWITCH_LO) / (RETICLE_SWITCH_HI - RETICLE_SWITCH_LO), 0, 1);
+      return u * u * (3 - 2 * u);
+    }
+    function strokePair(build, core, halo, color, alpha) {
+      if (alpha <= 0.01) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.lineCap = "butt";
+      ctx.lineJoin = "miter";
+      ctx.beginPath();
+      build();
+      ctx.strokeStyle = "rgba(6,7,6,0.9)";
+      ctx.lineWidth = halo;
+      ctx.stroke();
+      ctx.beginPath();
+      build();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = core;
+      ctx.stroke();
+      ctx.restore();
+    }
+    function drawReticle(dpr) {
+      // Drawn in CSS pixels at the crosshair centre (reticleX, reticleY), which is
+      // the point worldFromReticle() tests. Thickness is in CSS px, so the canvas
+      // DPR transform scales it with device pixels and zoom does not thicken it.
+      const hair = Math.max(1, Math.round(1.15 * dpr)) / dpr;
+      const thin = Math.max(hair, Math.round(1.05 * dpr) / dpr);
+      const thick = Math.max(thin * 2.2, Math.round(2.6 * dpr) / dpr);
+      const halo = thin + Math.max(1.4, Math.round(1.6 * dpr) / dpr);
+      const haloThick = thick + Math.max(1.6, Math.round(1.8 * dpr) / dpr);
+      const bone = "rgba(232,224,206,0.96)";
+      const scoped = reticleBlend();
+      const wide = 1 - scoped;
+
+      if (wide > 0.01) {
+        const gap = 5;
+        const arm = 16;
+        strokePair(() => {
+          ctx.moveTo(-arm, 0);
+          ctx.lineTo(-gap, 0);
+          ctx.moveTo(gap, 0);
+          ctx.lineTo(arm, 0);
+          ctx.moveTo(0, -arm);
+          ctx.lineTo(0, -gap);
+          ctx.moveTo(0, gap);
+          ctx.lineTo(0, arm);
+        }, thin, halo, bone, wide);
+      }
+
+      if (scoped > 0.01) {
+        const gap = 7;
+        const thinEnd = 52;
+        const postEnd = 132;
+        // Thin duplex lines inside, heavier posts outside.
+        strokePair(() => {
+          ctx.moveTo(-thinEnd, 0);
+          ctx.lineTo(-gap, 0);
+          ctx.moveTo(gap, 0);
+          ctx.lineTo(thinEnd, 0);
+          ctx.moveTo(0, -thinEnd);
+          ctx.lineTo(0, -gap);
+          ctx.moveTo(0, gap);
+          ctx.lineTo(0, thinEnd);
+        }, thin, halo, bone, scoped);
+        strokePair(() => {
+          ctx.moveTo(-postEnd, 0);
+          ctx.lineTo(-thinEnd, 0);
+          ctx.moveTo(thinEnd, 0);
+          ctx.lineTo(postEnd, 0);
+          ctx.moveTo(0, -postEnd);
+          ctx.lineTo(0, -thinEnd);
+          ctx.moveTo(0, thinEnd);
+          ctx.lineTo(0, postEnd);
+        }, thick, haloThick, bone, scoped);
+        // Small mil ticks on the thin section, kept off the centre.
+        strokePair(() => {
+          for (const d of [18, 30, 42]) {
+            const tick = 3.2;
+            ctx.moveTo(-d, -tick);
+            ctx.lineTo(-d, tick);
+            ctx.moveTo(d, -tick);
+            ctx.lineTo(d, tick);
+            ctx.moveTo(-tick, d);
+            ctx.lineTo(tick, d);
+            if (d < 42) {
+              ctx.moveTo(-tick, -d);
+              ctx.lineTo(tick, -d);
+            }
+          }
+        }, hair, hair + 1.3, bone, scoped * 0.92);
+      }
+
+      // One centre dot for both styles: exactly the impact point.
+      // Solid dot, thin dark outline so it reads as a point, not a ring.
+      const dot = Math.max(1.7, Math.round(1.8 * dpr) / dpr);
+      const rim = Math.max(0.7, Math.round(0.8 * dpr) / dpr);
+      ctx.beginPath();
+      ctx.arc(0, 0, dot, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(244,226,176,1)";
+      ctx.fill();
+      ctx.lineWidth = rim;
+      ctx.strokeStyle = "rgba(6,7,6,0.95)";
+      ctx.stroke();
+    }
+
     function draw() {
       if (!ctx) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -813,23 +922,7 @@
       const aim = worldFromReticle(cam);
       const ranged = metersOf(depthAtY(aim.y));
       ctx.translate(reticleX, reticleY);
-      ctx.strokeStyle = "rgba(214,206,186,0.92)";
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.moveTo(-18, 0);
-      ctx.lineTo(-6, 0);
-      ctx.moveTo(6, 0);
-      ctx.lineTo(18, 0);
-      ctx.moveTo(0, -18);
-      ctx.lineTo(0, -6);
-      ctx.stroke();
-      ctx.moveTo(0, 6);
-      ctx.lineTo(0, 18);
-      ctx.stroke();
-      ctx.fillStyle = "rgba(196,60,48,0.95)";
-      ctx.beginPath();
-      ctx.arc(0, 0, 1.6, 0, Math.PI * 2);
-      ctx.fill();
+      drawReticle(dpr);
       ctx.restore();
       if (art.blood) {
         ctx.save();
