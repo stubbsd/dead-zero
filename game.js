@@ -47,6 +47,10 @@
     "assets/street-ash.jpg"
   ];
   var BG_FADE = 0.9;
+  var CRATE_CELL = 190;
+  var BLAST_RADIUS = 180;
+  var SHAKE_BLAST = 5;
+  var CRATE_SCORE = 40;
   var RETICLE_SWITCH_LO = 2.3;
   var RETICLE_SWITCH_HI = 2.8;
   function clamp(v, a, b) {
@@ -194,6 +198,22 @@
     const puffs = [];
     const record = readRecord();
     const zones = { shambler: null, runner: null, brute: null };
+    function readAlpha(img) {
+      if (!img) return null;
+      try {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        g.drawImage(img, 0, 0);
+        const data = g.getImageData(0, 0, c.width, c.height).data;
+        const alpha = new Uint8Array(c.width * c.height);
+        for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
+        return { w: c.width, h: c.height, alpha };
+      } catch {
+        return null;
+      }
+    }
     function readZones(img) {
       if (!img) return null;
       try {
@@ -210,6 +230,10 @@
         return null;
       }
     }
+    const crates = [];
+    const blasts = [];
+    let blastFlash = 0;
+    let crateMask = null;
     const streets = [];
     let bgIndex = 0;
     let bgPrev = 0;
@@ -222,7 +246,7 @@
       blood: null
     };
     void (async () => {
-      const [street, shambler, runner, brute, blood, zShambler, zRunner, zBrute, rain, dawn, fireBg, ash] = await Promise.all([
+      const [street, shambler, runner, brute, blood, zShambler, zRunner, zBrute, rain, dawn, fireBg, ash, crateImg] = await Promise.all([
         loadImage(`${assetBase}assets/street.jpg`),
         loadImage(`${assetBase}assets/shambler-walk.png`),
         loadImage(`${assetBase}assets/runner-walk.png`),
@@ -234,7 +258,8 @@
         loadImage(`${assetBase}assets/street-rain.jpg`),
         loadImage(`${assetBase}assets/street-dawn.jpg`),
         loadImage(`${assetBase}assets/street-fire.jpg`),
-        loadImage(`${assetBase}assets/street-ash.jpg`)
+        loadImage(`${assetBase}assets/street-ash.jpg`),
+        loadImage(`${assetBase}assets/crate.png`)
       ]);
       if (!alive) return;
       zones.shambler = readZones(zShambler);
@@ -242,6 +267,8 @@
       zones.brute = readZones(zBrute);
       art.street = street;
       streets.push(street, rain, dawn, fireBg, ash);
+      art.crate = crateImg;
+      crateMask = readAlpha(crateImg);
       art.shambler = shambler;
       art.runner = runner;
       art.brute = brute;
@@ -339,9 +366,84 @@
       bgIndex = next;
       bgFade = instant || reduceMotion ? 1 : 0;
     }
+    function crateCountFor(n) {
+      if (n < 2) return 0;
+      if (n < 5) return 1;
+      if (n < 8) return 2;
+      return 3;
+    }
+    function spawnCrates(n) {
+      crates.length = 0;
+      const count = crateCountFor(n);
+      const lanes = [];
+      for (let i = 0; i < count; i++) {
+        let lane = (Math.random() * 2 - 1) * 0.48;
+        for (let attempt = 0; attempt < 8; attempt++) {
+          if (lanes.every((other) => Math.abs(other - lane) > 0.26)) break;
+          lane = (Math.random() * 2 - 1) * 0.48;
+        }
+        lanes.push(lane);
+        crates.push({
+          depth: 0.34 + Math.random() * 0.3,
+          lane,
+          alive: true
+        });
+      }
+    }
+    function crateBox(c) {
+      const p = place(c.depth, c.lane);
+      const cell = CRATE_CELL * p.scale;
+      const aspect = art.crate ? art.crate.naturalHeight / art.crate.naturalWidth : 0.93;
+      const w = cell;
+      const h = cell * aspect;
+      return { x: p.x - w / 2, y: p.y - h, w, h, feetX: p.x, feetY: p.y, cell };
+    }
+    function crateHit(c, wx, wy) {
+      if (!c.alive) return false;
+      const box = crateBox(c);
+      const u = (wx - box.x) / box.w;
+      const v = (wy - box.y) / box.h;
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) return false;
+      if (!crateMask) return true;
+      const x = Math.min(crateMask.w - 1, Math.floor(u * crateMask.w));
+      const y = Math.min(crateMask.h - 1, Math.floor(v * crateMask.h));
+      return crateMask.alpha[y * crateMask.w + x] > 80;
+    }
+    function detonate(c) {
+      if (!c.alive) return;
+      c.alive = false;
+      const box = crateBox(c);
+      const cx = box.feetX;
+      const cy = box.feetY - box.h * 0.45;
+      blasts.push({ x: cx, y: cy, t: 0, life: 1.05 });
+      blastFlash = 0.42;
+      shake = Math.max(shake, reduceMotion ? 0 : SHAKE_BLAST);
+      audio.boom();
+      let killed = 0;
+      for (const z of zombies) {
+        if (z.state === "dead") continue;
+        const zb = bodyOf(z);
+        const zx = zb.x + zb.w / 2;
+        const zy = zb.y + zb.h * 0.55;
+        if (Math.hypot(zx - cx, zy - cy) <= BLAST_RADIUS) {
+          z.hp = 0;
+          z.state = "dead";
+          z.deadT = 0;
+          killed++;
+          score += 60;
+          toast(zb.feetX, zb.y, "BLAST  60", "brass");
+        }
+      }
+      score += CRATE_SCORE;
+      toast(cx, box.y, `CRATE  ${CRATE_SCORE}`, "brass");
+      save();
+    }
     function beginWave(n, fresh = false) {
       wave = n;
       setBackgroundForWave(n, fresh);
+      spawnCrates(n);
+      blasts.length = 0;
+      blastFlash = 0;
       queue = queueFor(n);
       spawnIn = fresh ? 0.4 : 1.15;
       clearIn = 0;
@@ -461,10 +563,20 @@
     }
     function resolveShot(shot) {
       const cam = camera();
-      const ordered = zombies.filter((z) => z.state !== "dead").sort((a, b) => b.depth - a.depth);
+      const ordered = [];
+      for (const z of zombies) if (z.state !== "dead") ordered.push({ depth: z.depth, z });
+      for (const c of crates) if (c.alive) ordered.push({ depth: c.depth, c });
+      ordered.sort((a, b) => b.depth - a.depth);
       const poiX = shot.aimX;
       const poiY = shot.aimY;
-      for (const z of ordered) {
+      for (const item of ordered) {
+        if (item.c) {
+          if (!crateHit(item.c, poiX, poiY)) continue;
+          detonate(item.c);
+          lastHit = { id: 0, kind: "crate", zone: "crate", killed: true, x: poiX, y: poiY };
+          return;
+        }
+        const z = item.z;
         const id = zoneAt(z, poiX, poiY);
         if (!id) continue;
         const zone = ZONE[id];
@@ -617,6 +729,9 @@
     function step(dt) {
       swayT += dt;
       if (bgFade < 1) bgFade = Math.min(1, bgFade + dt / BG_FADE);
+      blastFlash = Math.max(0, blastFlash - dt * 1.6);
+      for (const b of blasts) b.t += dt;
+      for (let i = blasts.length - 1; i >= 0; i--) if (blasts[i].t > blasts[i].life) blasts.splice(i, 1);
       windIn -= dt;
       if (windIn <= 0) {
         windTarget = (Math.random() * 2 - 1) * (4.5 + Math.min(wave, 8) * 0.35);
@@ -878,8 +993,26 @@
       }
       ctx.fillStyle = "rgba(8,10,8,0.18)";
       ctx.fillRect(0, horizonY(), worldW, worldH - horizonY());
-      const drawList = [...zombies].sort((a, b) => a.depth - b.depth);
-      for (const z of drawList) {
+      const drawList = [
+        ...zombies.map((z) => ({ depth: z.depth, z })),
+        ...crates.filter((c) => c.alive).map((c) => ({ depth: c.depth, c }))
+      ].sort((a, b) => a.depth - b.depth);
+      for (const item of drawList) {
+        if (item.c) {
+          const c = item.c;
+          const box = crateBox(c);
+          if (art.crate) {
+            ctx.save();
+            ctx.globalAlpha = 0.55 + 0.45 * clamp(c.depth * 1.4, 0, 1);
+            ctx.drawImage(art.crate, box.x, box.y, box.w, box.h);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = "#5a4632";
+            ctx.fillRect(box.x, box.y, box.w, box.h);
+          }
+          continue;
+        }
+        const z = item.z;
         const box = bodyOf(z);
         const img = art[z.kind];
         const cell = box.cell;
@@ -939,7 +1072,35 @@
         ctx.fillText(floater.text, floater.x, floater.y);
         ctx.restore();
       }
+      for (const b of blasts) {
+        const u = clamp(b.t / b.life, 0, 1);
+        const r = 28 + u * BLAST_RADIUS;
+        ctx.save();
+        ctx.fillStyle = `rgba(36,34,32,${0.38 * (1 - u)})`;
+        for (let k = 0; k < 6; k++) {
+          const ang = k * 1.05 + 0.4;
+          const sr = (40 + u * 150) * (0.35 + 0.1 * k);
+          ctx.beginPath();
+          ctx.arc(b.x + Math.cos(ang) * sr * 0.55, b.y - 20 - u * 70 - k * 6, 22 + u * 48, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = "lighter";
+        const fire = ctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, 90 + u * 220);
+        fire.addColorStop(0, `rgba(255,244,210,${0.95 * (1 - u)})`);
+        fire.addColorStop(0.28, `rgba(255,150,40,${0.75 * (1 - u)})`);
+        fire.addColorStop(0.7, `rgba(180,60,16,${0.28 * (1 - u)})`);
+        fire.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = fire;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 90 + u * 220, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
       ctx.restore();
+      if (blastFlash > 0) {
+        ctx.fillStyle = `rgba(255,196,120,${blastFlash * 0.38})`;
+        ctx.fillRect(0, 0, cssW, cssH);
+      }
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, cssW, cssH);
@@ -1195,6 +1356,12 @@
       spend(n) { mag = Math.max(0, mag - n); },
       startReload,
       getMuzzle: () => muzzle,
+      stageCrates(list) {
+        crates.length = 0;
+        for (const c of list) crates.push({ depth: c.depth, lane: c.lane, alive: true });
+      },
+      crates: () => crates.map((c) => ({ depth: c.depth, lane: c.lane, alive: c.alive, box: crateBox(c) })),
+      blasts: () => blasts.map((b) => ({ t: b.t, life: b.life })),
       stage(list) {
         queue = [];
         spawnIn = 999;
@@ -1284,7 +1451,7 @@
       return buffer;
     }
     function preload() {
-      for (const duration of [0.16, 0.08, 0.06, 0.05, 0.04, 0.03]) noiseBuffer(duration);
+      for (const duration of [0.45, 0.16, 0.08, 0.06, 0.05, 0.04, 0.03]) noiseBuffer(duration);
     }
     function unlock() {
       const c = context();
@@ -1333,6 +1500,12 @@
       empty() {
         unlock();
         noise(0.03, 2200, 0.08, "highpass");
+      },
+      boom() {
+        unlock();
+        noise(0.45, 180, 0.55);
+        tone(46, 0.5, 0.28, "sine");
+        tone(78, 0.28, 0.12, "triangle");
       },
       headshot() {
         unlock();
