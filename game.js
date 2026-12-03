@@ -541,9 +541,13 @@
       }
     }
     function startReload() {
-      if (phase !== "play" || reload > 0 || bolt > 0.2) return;
+      if (phase !== "play") return;
       if (mag >= MAG || reserve <= 0) return;
-      reload = 1.85;
+      const need = MAG - mag;
+      const take = Math.min(need, reserve);
+      mag += take;
+      reserve -= take;
+      reload = 0;
       audio.bolt();
     }
     function lookSens() {
@@ -654,16 +658,6 @@
       lookX = clamp(lookX + panX * pan, 40, worldW - 40);
       lookY = clamp(lookY + panY * pan * (cssH / cssW), 40, worldH - 40);
       bolt = Math.max(0, bolt - sim);
-      if (reload > 0) {
-        reload -= sim;
-        if (reload <= 0) {
-          const need = MAG - mag;
-          const take = Math.min(need, reserve);
-          mag += take;
-          reserve -= take;
-          audio.bolt();
-        }
-      }
       spawnIn -= sim;
       const aliveCount = zombies.filter((z) => z.state !== "dead").length;
       if (queue.length && spawnIn <= 0 && aliveCount < 9) {
@@ -1150,10 +1144,12 @@
     breathBtn.addEventListener("pointerup", releaseBreath);
     breathBtn.addEventListener("pointerleave", releaseBreath);
     breathBtn.addEventListener("pointercancel", releaseBreath);
-    reloadBtn.addEventListener("click", () => {
+    reloadBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
       audio.unlock();
       startReload();
     });
+    reloadBtn.addEventListener("click", (e) => e.preventDefault());
     glassBtn.addEventListener("click", () => {
       audio.unlock();
       toggleZoom();
@@ -1195,6 +1191,9 @@
       toggleZoom,
       fire,
       getBolt: () => bolt,
+      getAmmo: () => ({ mag, reserve, reload }),
+      spend(n) { mag = Math.max(0, mag - n); },
+      startReload,
       getMuzzle: () => muzzle,
       stage(list) {
         queue = [];
