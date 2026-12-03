@@ -6,9 +6,9 @@
   var WORLD_FALLBACK_W = 1792;
   var WORLD_FALLBACK_H = 1008;
   var KIND = {
-    shambler: { hp: 100, speed: 0.034, cell: 470, stride: 0.0425, dmg: 8, label: "shambler" },
-    runner: { hp: 80, speed: 0.063, cell: 450, stride: 0.039, dmg: 14, label: "runner" },
-    brute: { hp: 200, speed: 0.023, cell: 540, stride: 0.035, dmg: 22, label: "brute" }
+    shambler: { hp: 100, speed: 0.0245, cell: 470, stride: 0.0425, dmg: 8, label: "shambler" },
+    runner: { hp: 80, speed: 0.0454, cell: 450, stride: 0.039, dmg: 14, label: "runner" },
+    brute: { hp: 200, speed: 0.0166, cell: 540, stride: 0.035, dmg: 22, label: "brute" }
   };
   var WALK_FRAMES = 8;
   var WALK_COLS = 4;
@@ -27,9 +27,9 @@
   var SHAKE_HURT = 6;
   var RECOIL_KICK = 5.5;
   var RECOIL_RECOVER = 10;
-  var WAVE_SPEED_RUNNER = 2.6e-3;
-  var WAVE_SPEED_OTHER = 1.6e-3;
-  var WAVE_DEPTH_SCALE = 0.01;
+  var WAVE_SPEED_RUNNER = 1.87e-3;
+  var WAVE_SPEED_OTHER = 1.15e-3;
+  var WAVE_DEPTH_SCALE = 0.0072;
   var ZOOM_WIDE = 1.6;
   var ZOOM_SCOPED = 3.8;
   var ZOOM_MIN = 1.4;
